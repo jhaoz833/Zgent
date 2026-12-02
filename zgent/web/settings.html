@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#3b6ef6">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<title>Zgent · 设置</title>
+<script>try{var q=new URLSearchParams(location.search).get("theme");var s=localStorage.getItem("zgent-theme")||"light";var v=q==="dark"||q==="light"?q:s;var t=v==="dark"?"dark":v==="light"?"light":(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light");document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="stylesheet" href="/theme.css">
+<link rel="stylesheet" href="/settings.css">
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <a class="brand" href="/" title="回到对话">
+      <span class="mark" aria-hidden="true">Z</span>
+      <span class="brand-text">
+        <span class="brand-name">Zgent</span>
+        <span class="brand-sub">Settings</span>
+      </span>
+    </a>
+    <div class="top-meta">
+      <span class="readonly"><span class="dot" aria-hidden="true"></span>设置即时生效</span>
+      <span class="source" id="workspaceLabel">读取中…</span>
+    </div>
+    <div class="top-actions">
+      <button class="btn ghost icon-toggle" id="themeToggle" type="button" aria-label="切换浅色 / 深色主题" title="切换浅色 / 深色主题">◐</button>
+      <a class="btn ghost" href="/eval">研究看板</a>
+      <a class="btn primary" href="/">返回对话</a>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="side-nav">
+      <div class="nav-label">设置</div>
+      <nav id="nav">
+        <a href="#model" data-section="model" class="active">
+          <span class="nav-icon">◇</span><span>模型服务</span>
+        </a>
+        <a href="#runtime" data-section="runtime">
+          <span class="nav-icon">◷</span><span>运行参数</span>
+        </a>
+        <a href="#appearance" data-section="appearance">
+          <span class="nav-icon">◐</span><span>界面偏好</span>
+        </a>
+        <a href="#advanced" data-section="advanced">
+          <span class="nav-icon">⌘</span><span>高级</span>
+        </a>
+      </nav>
+      <div class="nav-foot" id="navFoot"></div>
+    </aside>
+
+    <main class="content" id="content">
+      <div class="page-head">
+        <div class="eyebrow"><span class="eyebrow-rule"></span>配置中心</div>
+        <h1>让 Zgent 用上你的模型</h1>
+        <p>选一个服务预设，填入密钥，测试通过即可保存。改动会立即生效，无需重启服务。</p>
+      </div>
+
+      <section class="status-card" id="statusCard">
+        <div class="status-main">
+          <span class="status-icon" aria-hidden="true">◈</span>
+          <div>
+            <div class="status-title" id="statusTitle">正在读取当前配置…</div>
+            <div class="status-sub" id="statusSub">—</div>
+          </div>
+        </div>
+        <div class="status-side" id="statusSide"></div>
+      </section>
+
+      <section class="panel" id="model">
+        <header class="panel-head">
+          <div>
+            <h2>模型服务</h2>
+            <p>所有服务都走 OpenAI 兼容的 /chat/completions 接口，换服务只换地址和模型名。</p>
+          </div>
+          <span class="panel-tag" id="presetTag">未选择</span>
+        </header>
+
+        <div class="field">
+          <label>快速预设</label>
+          <div class="preset-grid" id="presetGrid"></div>
+        </div>
+
+        <div class="form-grid">
+          <div class="field">
+            <label for="provider">提供方</label>
+            <select id="provider">
+              <option value="openai">OpenAI 兼容接口</option>
+              <option value="mock">离线自测（mock）</option>
+            </select>
+            <p class="help">离线模式不连任何模型，用来验证内核闭环。</p>
+          </div>
+          <div class="field">
+            <label for="model">模型名称</label>
+            <input id="model" type="text" spellcheck="false" placeholder="例如 deepseek-chat" autocomplete="off">
+          </div>
+          <div class="field wide">
+            <label for="baseUrl">Base URL</label>
+            <input id="baseUrl" type="url" spellcheck="false" placeholder="https://api.example.com/v1" autocomplete="off">
+            <p class="help">末尾带 <code>/v1</code>。本机服务如 LM Studio 用 <code>http://localhost:1234/v1</code>。</p>
+          </div>
+          <div class="field wide">
+            <label for="apiKey">API Key <span class="label-note" id="keyHint"></span></label>
+            <div class="input-action">
+              <input id="apiKey" type="password" spellcheck="false" placeholder="留空表示保持当前密钥" autocomplete="off">
+              <button class="btn ghost" id="revealKey" type="button" aria-label="显示或隐藏密钥">显示</button>
+            </div>
+            <p class="help">密钥写入本机 <code>.zgent/settings.json</code>，不会回传到前端显示。</p>
+          </div>
+        </div>
+
+        <div class="test-box">
+          <div class="test-head">
+            <div>
+              <strong>连接测试</strong>
+              <span>向 Base URL 请求 /models，确认地址、密钥和网络都通。</span>
+            </div>
+            <button class="btn" id="testButton" type="button">测试连接</button>
+          </div>
+          <div class="test-result" id="testResult" hidden></div>
+          <div class="model-chips" id="modelChips" hidden></div>
+        </div>
+      </section>
+
+      <section class="panel" id="runtime">
+        <header class="panel-head">
+          <div>
+            <h2>运行参数</h2>
+            <p>控制模型的采样与单轮执行上限。</p>
+          </div>
+        </header>
+        <div class="form-grid">
+          <div class="field wide">
+            <label for="temperature">Temperature <b id="tempValue">0.70</b></label>
+            <input id="temperature" type="range" min="0" max="2" step="0.05" value="0.7">
+            <p class="help">越低越稳定，越高越发散。事实性任务建议 0.2–0.5。</p>
+          </div>
+          <div class="field">
+            <label for="maxSteps">单轮最大步数</label>
+            <input id="maxSteps" type="number" min="1" max="100" step="1" value="12">
+            <p class="help">Agent 调用工具的次数上限。</p>
+          </div>
+          <div class="field">
+            <label for="maxTokens">最大输出 Token</label>
+            <input id="maxTokens" type="number" min="1" step="1" placeholder="由模型决定">
+            <p class="help">留空则不向模型传该参数。</p>
+          </div>
+          <div class="field wide">
+            <label for="timeout">请求超时（秒）</label>
+            <input id="timeout" type="number" min="1" max="3600" step="1" value="300">
+            <p class="help">长推理模型可调高，避免流式输出被提前掐断。</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel" id="appearance">
+        <header class="panel-head">
+          <div>
+            <h2>界面偏好</h2>
+            <p>只存在本机浏览器，不影响模型配置。</p>
+          </div>
+        </header>
+        <div class="pref-row">
+          <div class="pref-text">
+            <strong>主题</strong>
+            <span>切换整套界面的明暗。</span>
+          </div>
+          <div class="seg" id="themeChoice" role="group" aria-label="主题选择">
+            <button type="button" data-theme-choice="light">浅色</button>
+            <button type="button" data-theme-choice="dark">深色</button>
+            <button type="button" data-theme-choice="system">跟随系统</button>
+          </div>
+        </div>
+        <div class="pref-row">
+          <div class="pref-text">
+            <strong>研究看板自动刷新</strong>
+            <span>每 20 秒拉取一次最新评测结果。</span>
+          </div>
+          <div class="seg" id="autoChoice" role="group" aria-label="自动刷新">
+            <button type="button" data-auto="off">关闭</button>
+            <button type="button" data-auto="on">开启</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel" id="advanced">
+        <header class="panel-head">
+          <div>
+            <h2>高级</h2>
+            <p>配置来源、导出与恢复。</p>
+          </div>
+        </header>
+        <div class="kv-list">
+          <div class="kv"><span>当前生效来源</span><code id="sourceValue">—</code></div>
+          <div class="kv"><span>配置文件</span><code id="pathValue">—</code></div>
+          <div class="kv"><span>工作区</span><code id="workspaceValue">—</code></div>
+        </div>
+        <div class="advanced-actions">
+          <button class="btn" id="exportButton" type="button">导出配置 JSON</button>
+          <button class="btn ghost" id="restoreButton" type="button" disabled>恢复上一版配置</button>
+          <button class="btn ghost danger" id="resetButton" type="button">清除设置，回退到 .env</button>
+        </div>
+        <div class="note-box">
+          <strong>配置优先级</strong>
+          <p>页面保存的 <code>.zgent/settings.json</code> 优先于 <code>.env</code>；命令行参数（如 <code>--model</code>）在单次启动时最高。恢复默认只是删除 settings.json，不会动你的 .env 文件。</p>
+        </div>
+      </section>
+
+      <div class="save-bar">
+        <span id="dirtyHint">所有改动已保存</span>
+        <div class="save-actions">
+          <button class="btn ghost" id="discardButton" type="button">放弃改动</button>
+          <button class="btn primary" id="saveButton" type="button">保存设置</button>
+        </div>
+      </div>
+    </main>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+<script src="/settings.js"></script>
+<script>if("serviceWorker" in navigator){addEventListener("load",()=>navigator.serviceWorker.register("/sw.js").catch(()=>{}));}</script>
+</body>
+</html>

@@ -1,0 +1,143 @@
+from __future__ import annotations
+
+import json
+import threading
+from pathlib import Path
+from urllib.request import urlopen
+
+from zgent.config import Config
+from zgent.eval.web import list_runs, run_detail
+from zgent.server import ZgentServer
+
+
+def _write_run(root: Path, run_id: str = "v3-demo") -> Path:
+    run_dir = root / run_id
+    task_dir = run_dir / "tasks" / "task-1"
+    task_dir.mkdir(parents=True)
+    rows = [
+        {
+            "task_id": "dual-a",
+            "goal": "修一下",
+            "category": "双意图",
+            "seed": 1,
+            "strategy": "adaptive",
+            "status": "succeeded",
+            "succeeded": True,
+            "attempts": 1,
+            "clarify_rounds": 1,
+            "clarify_dimension": "change",
+            "clarify_question": "改成什么？",
+            "clarify_answer": "A",
+            "duration": 12.5,
+            "changed_files": ["a.py"],
+            "hit_expected": True,
+            "condition": "ambiguous",
+            "dual_id": "dual-a",
+            "expected_intent": "A",
+            "hidden_a_ok": True,
+            "hidden_b_ok": False,
+            "intent_outcome": "correct",
+            "intent_correct": True,
+            "task_dir": str(task_dir),
+        },
+        {
+            "task_id": "dual-a",
+            "goal": "修一下",
+            "category": "双意图",
+            "seed": 2,
+            "strategy": "adaptive",
+            "status": "failed",
+            "succeeded": False,
+            "attempts": 3,
+            "clarify_rounds": 0,
+            "duration": 20.0,
+            "changed_files": [],
+            "hit_expected": False,
+            "condition": "ambiguous",
+            "dual_id": "dual-a",
+            "expected_intent": "A",
+            "hidden_a_ok": False,
+            "hidden_b_ok": True,
+            "intent_outcome": "wrong_intent",
+            "intent_correct": False,
+            "error": "猜错意图",
+            "task_dir": str(task_dir),
+        },
+    ]
+    (run_dir / "results.jsonl").write_text(
+        "\n".join(json.dumps(row, ensure_ascii=False) for row in rows) + "\n",
+        encoding="utf-8",
+    )
+    (run_dir / "summary.md").write_text(
+        "# 报告\n\n- 策略：`adaptive`\n- 模型：`test-model`\n",
+        encoding="utf-8",
+    )
+    (task_dir / "task.json").write_text(
+        json.dumps(
+            {
+                "intent": {"state": {"dimensions": {"change": {"top": "unspecified", "unresolved": 0.8}}}},
+                "investigation": [{"tool": "read_file", "args": {"path": "a.py"}, "ok": True}],
+                "execution": {"test_detail": "1 passed"},
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    return run_dir
+
+
+def test_list_runs_computes_stats_and_validity_warning(tmp_path: Path):
+    runs_root = tmp_path / "runs"
+    _write_run(runs_root)
+
+    data = list_runs(runs_root)
+
+    assert len(data["runs"]) == 1
+    run = data["runs"][0]
+    assert run["model"] == "test-model"
+    assert run["total_runs"] == 2
+    assert run["success_rate"] == 0.5
+    assert run["ask_rate"] == 0.5
+    assert run["dual_runs"] == 2
+    assert any("标签不均衡" in warning for warning in run["warnings"])
+
+
+def test_run_detail_enriches_task_state_and_rejects_bad_id(tmp_path: Path):
+    runs_root = tmp_path / "runs"
+    _write_run(runs_root)
+
+    detail = run_detail(runs_root, "v3-demo")
+
+    assert detail is not None
+    assert detail["results"][0]["task"]["intent"]["state"]["dimensions"]["change"]["unresolved"] == 0.8
+    assert detail["results"][0]["task"]["investigation"][0]["path"] == "a.py"
+    assert len(detail["dual_groups"]) == 1
+    assert run_detail(runs_root, "../escape") is None
+    assert run_detail(runs_root, "missing") is None
+
+
+def test_web_server_exposes_read_only_eval_dashboard(tmp_path: Path):
+    runs_root = tmp_path / ".zgent" / "eval" / "runs"
+    _write_run(runs_root)
+    config = Config(workspace=tmp_path, provider="mock")
+    server = ZgentServer(("127.0.0.1", 0), config)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        with urlopen(base + "/eval") as response:
+            assert response.status == 200
+            assert "研究看板" in response.read().decode("utf-8")
+        with urlopen(base + "/dashboard.js") as response:
+            assert response.headers.get_content_type() == "application/javascript"
+            assert "loadRuns" in response.read().decode("utf-8")
+        with urlopen(base + "/api/eval/runs") as response:
+            data = json.loads(response.read().decode("utf-8"))
+            assert data["runs"][0]["id"] == "v3-demo"
+        with urlopen(base + "/api/eval/runs/v3-demo") as response:
+            data = json.loads(response.read().decode("utf-8"))
+            assert data["results"][0]["task"]["execution"]["test_detail"] == "1 passed"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

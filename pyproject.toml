@@ -1,0 +1,25 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "zgent"
+version = "0.1.0"
+description = "Minimal agent harness for Gen-Z exploration, learning and play"
+requires-python = ">=3.11"
+dependencies = ["httpx>=0.27"]
+license = { text = "MIT" }
+
+[project.scripts]
+zgent = "zgent.cli:main"
+zgent-web = "zgent.server:main"
+zgent-task = "zgent.tasks.cli:main"
+zgent-code = "zgent.tasks.code_cli:main"
+zgent-eval = "zgent.eval.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["zgent"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
