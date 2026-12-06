@@ -1607,8 +1607,9 @@ function applyBootstrap(data) {
 
   const label = $("workspaceLabel");
   if (label) {
-    label.textContent = data.agent_root || data.workspace || "";
-    label.title = data.agent_root || data.workspace || "";
+    const root = data.work_root || data.agent_root || data.workspace || "";
+    label.textContent = root;
+    label.title = data.work_in_project ? `在项目里工作：${root}` : root;
   }
 
   renderSkills(data.skills || []);

@@ -55,11 +55,16 @@ def build_tools(
     workspace: Path | None = None,
     todos: TodoList | None = None,
     project_dir: Path | None = None,
+    work_in_project: bool = False,
 ) -> ToolRegistry:
     """通用任务工具集：计算、时间、联网检索、网页抓取、工作区文件、命令执行、任务清单。
 
     workspace 为 None 时不注册文件与命令工具，CLI 单测与离线场景保持最小工具面。
     project_dir 给出时额外注册三个只读项目工具——项目源码可读，产出物仍写沙箱。
+
+    work_in_project=True 且 project_dir 有效时切换为「在项目里工作」：
+    文件与命令工具直接落在项目根（.zgent/ 状态目录写保护），不再注册只读
+    项目工具；项目目录无效则退回沙箱模式。
     """
 
     registry = ToolRegistry()
@@ -84,6 +89,15 @@ def build_tools(
 
     register_search(registry)
     register_todo_tools(registry, todos or TodoList())
+
+    if work_in_project and project_dir is not None:
+        project_root = Path(project_dir).resolve()
+        if project_root.is_dir():
+            register_fs_tools(
+                registry, Workspace(project_root, write_blocklist=(".zgent",))
+            )
+            register_shell_tools(registry, project_root)
+            return registry
 
     if project_dir is not None:
         register_project_tools(registry, Path(project_dir))

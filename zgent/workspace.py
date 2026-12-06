@@ -109,8 +109,11 @@ def create_snapshot(
 class Workspace:
     """快照工作区。所有读写都必须经过路径守卫，为后续 Docker 执行层保留同一接口。"""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, write_blocklist: tuple[str, ...] = ()) -> None:
         self.root = root.resolve()
+        # 写保护的顶层目录名：在项目里工作时把 ".zgent" 加进来，
+        # 状态目录（会话/记忆/配置）只读不写，防止 Agent 改坏自己的运行时。
+        self.write_blocklist = tuple(write_blocklist)
 
     def _safe(self, relative: str) -> Path:
         cleaned = str(relative or ".").replace("\\", "/")
@@ -122,6 +125,18 @@ class Workspace:
     def resolve(self, relative: str) -> Path:
         """公开的路径守卫入口：返回工作区内的绝对路径，越界直接抛 PermissionError。"""
         return self._safe(relative)
+
+    def _assert_writable(self, target: Path) -> None:
+        """拒绝写入写保护目录（如项目工作模式下的 .zgent/）。"""
+        if not self.write_blocklist:
+            return
+        try:
+            parts = target.relative_to(self.root).parts
+        except ValueError:
+            return  # 越界路径已被 _safe 拦截
+        for blocked in self.write_blocklist:
+            if blocked in parts:
+                raise PermissionError(f"受保护目录，拒绝写入：{'/'.join(parts)}")
 
     def relative(self, path: Path) -> str:
         return path.relative_to(self.root).as_posix()
@@ -163,11 +178,25 @@ class Workspace:
         body = "\n".join(f"{number:>4} | {line}" for number, line in enumerate(chunk, begin))
         return f"# {self.relative(target)}（共 {len(lines)} 行）\n{body}"
 
+    def create_directory(self, path: str) -> str:
+        """创建（多级）目录；同样经过路径守卫与写保护，返回相对路径。"""
+        target = self._safe(path)
+        if target == self.root:
+            raise PermissionError(f"拒绝创建工作区根目录：{path}")
+        self._assert_writable(target)
+        if target.exists():
+            if target.is_dir():
+                return self.relative(target)
+            raise IsADirectoryError(f"目标已存在且不是目录：{path}")
+        target.mkdir(parents=True, exist_ok=True)
+        return self.relative(target)
+
     def write_file(self, path: str, content: str) -> str:
         """受守卫的写入：只允许落在快照内、拒绝符号链接与二进制目标。"""
         target = self._safe(path)
         if target == self.root:
             raise PermissionError(f"拒绝写入仓库根目录：{path}")
+        self._assert_writable(target)
         if target.is_symlink():
             raise PermissionError(f"目标是符号链接，拒绝写入：{path}")
         if target.exists() and not target.is_file():

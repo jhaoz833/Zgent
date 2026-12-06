@@ -26,6 +26,13 @@ def register_fs_tools(registry: ToolRegistry, workspace: Workspace) -> None:
         return f"已写入 {relative}（{size} 字节，{len(content.splitlines())} 行）"
 
     @registry.tool(
+        "在工作区里创建文件夹，path 为相对路径，可多级（如 src/utils）。已存在时不报错"
+    )
+    def create_directory(path: str) -> str:
+        relative = workspace.create_directory(path)
+        return f"已创建目录 {relative}"
+
+    @registry.tool(
         "按原文精确替换文件中的一段内容。old 必须与文件逐字符一致且只出现一次；"
         "多处修改请分多次调用。优先用它，而不是整文件覆盖"
     )

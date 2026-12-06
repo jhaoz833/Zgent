@@ -20,6 +20,7 @@ _SETTING_KEYS = (
     "context_tokens",
     "include_usage",
     "send_reasoning_effort",
+    "work_in_project",
 )
 
 
@@ -141,11 +142,7 @@ def _coerce(key: str, value: Any) -> Any:
         return float(value)
     if key in {"max_steps", "max_tokens", "context_tokens"}:
         return int(value) if value is not None else None
-    if key == "include_usage":
-        if isinstance(value, bool):
-            return value
-        return str(value).strip().lower() in {"1", "true", "yes", "on"}
-    if key == "send_reasoning_effort":
+    if key in {"include_usage", "send_reasoning_effort", "work_in_project"}:
         if isinstance(value, bool):
             return value
         return str(value).strip().lower() in {"1", "true", "yes", "on"}
@@ -178,6 +175,10 @@ class Config:
     # 是否把推理档位透传给模型服务（reasoning_effort）。很多 OpenAI 兼容
     # 服务不认这个参数，所以默认关着，档位只影响 harness 侧的执行预算。
     send_reasoning_effort: bool = False
+    # 允许 Agent 直接在项目目录里工作（建文件夹、写文件、跑命令），
+    # 而不是只写 .zgent/workspace 沙箱。按项目手动开启；.zgent/ 状态目录
+    # 始终受写保护，路径守卫防止逃出项目根。默认关，保持“不污染仓库”。
+    work_in_project: bool = False
     # 当前项目目录：会话、记忆、配置、Agent 沙箱都挂在它下面。
     workspace: Path = field(default_factory=Path.cwd)
     # 应用级状态根：项目注册表放在这里，不随项目切换而移动。

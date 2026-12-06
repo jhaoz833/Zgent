@@ -271,6 +271,8 @@ async def _main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-auto-skill", action="store_true", help="关闭自动能力包选择")
     parser.add_argument("--no-profile", action="store_true", help="本次不写入用户模型")
     parser.add_argument("--no-tools", action="store_true", help="只保留计算/时间/联网，不开放工作区文件与命令")
+    parser.add_argument("--work-in-project", action="store_true",
+                        help="允许 Agent 直接在项目目录里建文件夹、写文件、跑命令（.zgent/ 写保护），而不是只写沙箱")
     parser.add_argument("--auto-approve", action="store_true", help="跳过命令执行的交互式批准（仅用于可信环境）")
     parser.add_argument("--effort", choices=list(EFFORT_LEVELS),
                         help="推理档位：缩放执行预算（low/medium/high/xhigh/max）")
@@ -293,6 +295,8 @@ async def _main(argv: list[str] | None = None) -> int:
         config.context_tokens = args.context_tokens
     if args.include_usage:
         config.include_usage = True
+    if args.work_in_project:
+        config.work_in_project = True
 
     skills = load_skills(config.skills_dir)
 
@@ -327,10 +331,16 @@ async def _main(argv: list[str] | None = None) -> int:
         print("--verify 需要至少一个 --accept 验收标准。")
         return 2
 
-    # 工具只在一个隔离工作区里读写与执行命令，源仓库不会被改动。
+    # 默认只在一个隔离工作区里读写与执行命令，源仓库不会被改动；
+    # --work-in-project（或项目设置里开了开关）时直接以项目根为工作区。
     agent_root = config.state_dir / "workspace"
     todos = TodoList()
-    registry = build_tools(None if args.no_tools else agent_root, todos)
+    registry = build_tools(
+        None if args.no_tools else agent_root,
+        todos,
+        project_dir=config.workspace,
+        work_in_project=config.work_in_project,
+    )
     verification = None
     if args.require_section or args.min_chars:
         verification = VerificationSpec(

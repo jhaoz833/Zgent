@@ -58,6 +58,7 @@ function formValues() {
     context_tokens: Number($("contextTokens").value),
     include_usage: $("includeUsage").checked,
     send_reasoning_effort: $("sendReasoningEffort").checked,
+    work_in_project: $("workInProject").checked,
   };
 }
 
@@ -373,6 +374,7 @@ function fillForm(data) {
   $("contextTokens").value = data.context_tokens ?? 12000;
   $("includeUsage").checked = Boolean(data.include_usage);
   $("sendReasoningEffort").checked = Boolean(data.send_reasoning_effort);
+  $("workInProject").checked = Boolean(data.work_in_project);
   const isMock = data.provider === "mock" || data.provider === "offline";
   $("baseUrl").disabled = isMock;
   $("model").disabled = isMock;

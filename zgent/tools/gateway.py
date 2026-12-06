@@ -36,6 +36,9 @@ DEFAULT_POLICIES: dict[str, ToolPolicy] = {
     "edit_file": ToolPolicy(
         risk="medium", side_effect=True, timeout=15.0, max_attempts=1, retryable=False
     ),
+    "create_directory": ToolPolicy(
+        risk="medium", side_effect=True, timeout=15.0, max_attempts=1, retryable=False
+    ),
     "run_command": ToolPolicy(
         risk="high",
         requires_approval=True,

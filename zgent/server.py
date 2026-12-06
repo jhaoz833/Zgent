@@ -123,6 +123,20 @@ class AppState:
     def project_path(self) -> str:
         return str(self.config.workspace)
 
+    @property
+    def work_root(self) -> Path:
+        """Agent 实际工作的根目录：开了「在项目里工作」就是项目根，否则是沙箱。"""
+        if self.config.work_in_project:
+            project = Path(self.config.workspace)
+            if project.is_dir():
+                return project
+        return self.agent_root
+
+    @property
+    def work_workspace(self) -> Workspace:
+        """文件面板用的工作区视图，指向 work_root。"""
+        return Workspace(self.work_root)
+
     def record_usage(self, session_id: str, payload: dict[str, Any]) -> None:
         """累计每个会话的 token 用量，工作台用来显示这一轮花了多少。"""
         with self.lock:
@@ -172,6 +186,8 @@ class AppState:
             "context_tokens": config.context_tokens,
             "include_usage": config.include_usage,
             "send_reasoning_effort": config.send_reasoning_effort,
+            "work_in_project": config.work_in_project,
+            "work_root": str(self.work_root),
             "workspace": str(config.workspace),
             "source": config.settings_source,
             "backup_available": config.settings_path.with_suffix(".json.bak").exists(),
@@ -410,6 +426,8 @@ class ZgentServer(ThreadingHTTPServer):
             "model": state.model_label,
             "workspace": str(state.config.workspace),
             "agent_root": str(state.agent_root),
+            "work_root": str(state.work_root),
+            "work_in_project": bool(state.config.work_in_project),
             "project": state.project.to_dict() if state.project else {},
             "projects": self.projects.payload(),
             "session": session.id,
@@ -554,8 +572,8 @@ class Handler(BaseHTTPRequestHandler):
                 })
         elif route == "/api/files":
             self._send_json({
-                "root": str(state.agent_root),
-                "entries": _tree_entries(state.agent_root),
+                "root": str(state.work_root),
+                "entries": _tree_entries(state.work_root),
             })
         elif route == "/api/file":
             relative = (params.get("path") or [""])[0]
@@ -569,7 +587,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({"error": "缺少 path 参数"}, 400)
             return
         try:
-            target = state.agent_workspace.resolve(relative)
+            target = state.work_workspace.resolve(relative)
         except PermissionError as exc:
             self._send_json({"error": str(exc)}, 403)
             return
@@ -761,6 +779,12 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(send_effort, bool):
             send_effort = current.send_reasoning_effort
 
+        work_in_project = payload.get("work_in_project")
+        if isinstance(work_in_project, str):
+            work_in_project = work_in_project.strip().lower() in {"1", "true", "yes", "on"}
+        if not isinstance(work_in_project, bool):
+            work_in_project = current.work_in_project
+
         base_url = str(payload.get("base_url") or "").strip().rstrip("/") or current.base_url
         model = str(payload.get("model") or "").strip() or current.model
         if provider == "openai":
@@ -786,6 +810,7 @@ class Handler(BaseHTTPRequestHandler):
             context_tokens=context_tokens,
             include_usage=include_usage,
             send_reasoning_effort=send_effort,
+            work_in_project=work_in_project,
             workspace=current.workspace,
             app_dir=current.app_dir,
         )
@@ -1014,6 +1039,7 @@ class Handler(BaseHTTPRequestHandler):
             state.agent_root,
             todos,
             project_dir=state.config.workspace,
+            work_in_project=state.config.work_in_project,
         )
         provider = state.provider
         with_effort = getattr(provider, "with_effort", None)
@@ -1023,7 +1049,7 @@ class Handler(BaseHTTPRequestHandler):
             provider=provider,
             tools=registry,
             session=session,
-            system_prompt=build_system_prompt(skill, str(state.agent_root)),
+            system_prompt=build_system_prompt(skill, str(state.work_root)),
             max_steps=state.config.max_steps,
             skill_name=skill.name if skill else None,
             gateway=ToolGateway(registry, approver=approver, approval_mode=permission),

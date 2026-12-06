@@ -187,6 +187,13 @@
             </label>
             <p class="help">关闭时（推荐）推理档位只影响 Zgent 侧的执行预算，在任何服务上都有效；打开后额外发送 <code>reasoning_effort</code>，不认这个参数的服务会直接返回 400。</p>
           </div>
+          <div class="field wide">
+            <label class="check-line" for="workInProject">
+              <input id="workInProject" type="checkbox">
+              <span>允许 Agent 直接在项目目录里工作</span>
+            </label>
+            <p class="help">开启后，建文件夹、写文件、跑命令直接发生在项目目录里（仍受权限模式约束，<code>.zgent/</code> 状态目录写保护，路径守卫防止逃出项目）；关闭时产出只写 <code>.zgent/workspace</code> 沙箱，不污染仓库。此开关按项目保存。</p>
+          </div>
         </div>
       </section>
 

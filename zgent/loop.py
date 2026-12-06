@@ -71,7 +71,7 @@ def build_system_prompt(skill: Skill | None, workspace: str) -> str:
 
 
 # 这些工具一旦成功执行，工作区内容就可能变化，前端据此刷新文件面板。
-_WORKSPACE_TOOLS = {"write_file", "run_command"}
+_WORKSPACE_TOOLS = {"write_file", "edit_file", "create_directory", "run_command"}
 
 
 def _summary_block(summary: str) -> str:
