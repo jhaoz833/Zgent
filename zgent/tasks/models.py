@@ -11,6 +11,8 @@ class TaskStatus(StrEnum):
     CREATED = "created"
     PLANNING = "planning"
     RUNNING = "running"
+    VERIFYING = "verifying"
+    REPAIRING = "repairing"
     WAITING_APPROVAL = "waiting_approval"
     SUCCEEDED = "succeeded"
     FAILED = "failed"
@@ -44,6 +46,7 @@ class TaskSpec:
     acceptance: list[str] = field(default_factory=list)
     max_steps: int = 8
     max_seconds: float = 900.0
+    max_repairs: int = 1
     min_sources: int = 3
     min_files: int = 0
     approved_tools: list[str] = field(default_factory=list)
@@ -102,6 +105,8 @@ class Task:
     artifacts: list[str] = field(default_factory=list)
     sources: list[dict[str, str]] = field(default_factory=list)
     acceptance: list[dict[str, Any]] = field(default_factory=list)
+    verification_history: list[dict[str, Any]] = field(default_factory=list)
+    evidence: list[dict[str, Any]] = field(default_factory=list)
     investigation: list[dict[str, Any]] = field(default_factory=list)
     proposal: dict[str, Any] = field(default_factory=dict)
     intent: dict[str, Any] = field(default_factory=dict)
@@ -124,6 +129,8 @@ class Task:
             artifacts=list(data.get("artifacts", [])),
             sources=list(data.get("sources", [])),
             acceptance=list(data.get("acceptance", [])),
+            verification_history=list(data.get("verification_history", [])),
+            evidence=list(data.get("evidence", [])),
             investigation=list(data.get("investigation", [])),
             proposal=dict(data.get("proposal", {})),
             intent=dict(data.get("intent", {})),

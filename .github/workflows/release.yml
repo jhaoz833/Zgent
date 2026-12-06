@@ -1,0 +1,140 @@
+name: Release
+
+# 打 v* 标签即发布：构建 Windows 桌面版（带自检）+ 跨平台 sdist/wheel，
+# 统一挂到 GitHub Release 上。
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "发布版本号，例如 v0.3.0"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  desktop-windows:
+    name: Windows 桌面版
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: 同步版本号
+        shell: pwsh
+        run: |
+          $tag = if ($env:GITHUB_REF_NAME -like 'v*') { $env:GITHUB_REF_NAME } else { $env:INPUT_TAG }
+          $version = $tag.TrimStart('v')
+          $init = Get-Content zgent/__init__.py -Raw -Encoding UTF8
+          $init = $init -replace '__version__ = "[^"]+"', "__version__ = `"$version`""
+          Set-Content zgent/__init__.py -Value $init -Encoding UTF8
+          $pyproject = Get-Content pyproject.toml -Raw -Encoding UTF8
+          $pyproject = $pyproject -replace '(?m)^version = "[^"]+"', "version = `"$version`""
+          Set-Content pyproject.toml -Value $pyproject -Encoding UTF8
+          Write-Output "版本已同步为 $version"
+
+      - name: 安装构建依赖
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[build]"
+
+      - name: 打包 + 自检 + 产出分发包
+        run: python build_windows.py --clean
+
+      - name: 收集产物
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release | Out-Null
+          Copy-Item dist/Zgent-*-win-x64.zip release/
+          Get-ChildItem release | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zgent-desktop-windows
+          path: release/
+          if-no-files-found: error
+
+  sdist-wheel:
+    name: 跨平台 sdist / wheel
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: 同步版本号
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          python - <<'PY'
+          import os, re, pathlib
+
+          ref = os.environ.get("REF_NAME", "")
+          # 标签推送时 ref 就是 vX.Y.Z；手动触发时 ref 是分支名，要用输入的标签
+          tag = ref if ref.startswith("v") else os.environ.get("INPUT_TAG", "")
+          if not tag:
+              raise SystemExit("缺少版本标签：请打 v* 标签，或在手动触发时填写 tag")
+          version = tag.lstrip("v")
+
+          init = pathlib.Path("zgent/__init__.py")
+          init.write_text(
+              re.sub(r'__version__ = "[^"]+"', f'__version__ = "{version}"', init.read_text(encoding="utf-8")),
+              encoding="utf-8",
+          )
+          toml = pathlib.Path("pyproject.toml")
+          toml.write_text(
+              re.sub(r'(?m)^version = "[^"]+"', f'version = "{version}"', toml.read_text(encoding="utf-8")),
+              encoding="utf-8",
+          )
+          print("版本已同步为", version)
+          PY
+
+      - name: 构建分发包
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zgent-pypi-dist
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    name: 发布到 GitHub Release
+    needs: [desktop-windows, sdist-wheel]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: 列出待发布文件
+        run: ls -lh artifacts
+
+      - name: 创建 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" artifacts/* --clobber
+            echo "Release $TAG 已存在，产物已覆盖上传"
+          else
+            gh release create "$TAG" \
+              --title "Zgent $TAG" \
+              --generate-notes \
+              artifacts/*
+            echo "Release 已创建：$TAG"
+          fi

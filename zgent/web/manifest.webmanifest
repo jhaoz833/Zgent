@@ -1,13 +1,13 @@
 {
   "name": "Zgent · 轻量 Agent Workbench",
   "short_name": "Zgent",
-  "description": "可离线打开界面的本地 Agent 工作台：对话、时序认知内核、评测看板与设置。",
+  "description": "可离线打开界面的本地 Agent 工作台：对话、工具、计划与设置。",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "orientation": "any",
   "background_color": "#f6f7fb",
-  "theme_color": "#3b6ef6",
+  "theme_color": "#5b6cff",
   "lang": "zh-CN",
   "icons": [
     { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
@@ -15,8 +15,7 @@
     { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
   ],
   "shortcuts": [
-    { "name": "认知内核", "short_name": "内核", "url": "/kernel", "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }] },
-    { "name": "研究看板", "short_name": "看板", "url": "/eval", "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }] },
+    { "name": "打开对话", "short_name": "对话", "url": "/", "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }] },
     { "name": "模型设置", "short_name": "设置", "url": "/settings", "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }] }
   ]
 }

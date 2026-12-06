@@ -397,6 +397,17 @@ class CodeTaskEngine(TaskEngine):
             "error": outcome.error,
         }
         task.investigation.append(record)
+        if outcome.ok:
+            task.evidence.append(
+                {
+                    "step_id": record["id"],
+                    "kind": "tool",
+                    "source": call.name,
+                    "text": outcome.output[:4000],
+                    "args": args,
+                    "ts": time.time(),
+                }
+            )
         self.store.save(task)
         self._emit(
             task,

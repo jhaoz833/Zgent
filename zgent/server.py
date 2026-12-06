@@ -3,10 +3,13 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import re
+import shutil
 import sys
 import threading
 import time
+import uuid
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -15,30 +18,63 @@ from urllib.parse import parse_qs
 
 import httpx
 
-from .config import PROVIDER_PRESETS, Config, mask_secret
-from .eval.web import list_runs, run_detail
+from .config import PROVIDER_PRESETS, Config, default_app_dir, mask_secret
+from .context import ContextBudget
+from .events import Event
 from .loop import Agent, build_system_prompt
+from .memory.evidence import EvidenceStore
 from .memory.session import Session, list_sessions
+from .modes import (
+    DEFAULT_EFFORT,
+    DEFAULT_PERMISSION,
+    DEFAULT_RUN_MODE,
+    EFFORT_LABELS,
+    EFFORT_LEVELS,
+    PERMISSION_HINTS,
+    PERMISSION_LABELS,
+    PERMISSION_MODES,
+    RUN_MODE_HINTS,
+    RUN_MODE_LABELS,
+    RUN_MODES,
+    normalize_effort,
+    normalize_permission,
+    normalize_run_mode,
+)
+from .projects import Project, ProjectRegistry, sanitize_name
 from .providers import MockProvider, OpenAICompatProvider
 from .skills import load_skills
 from .tools.builtin import build_tools
+from .tools.gateway import ToolGateway
+from .tools.todo import TodoList
+from .workspace import EXCLUDED_DIRS, Workspace
 
-WEB_DIR = Path(__file__).parent / "web"
+def _resource_dir() -> Path:
+    """PyInstaller 单文件模式会把资源解压到 _MEIPASS，源码运行时用包内目录。"""
+    bundled = getattr(sys, "_MEIPASS", None)
+    if bundled:
+        return Path(bundled) / "zgent" / "web"
+    return Path(__file__).parent / "web"
+
+
+WEB_DIR = _resource_dir()
 INDEX_FILE = WEB_DIR / "index.html"
-DASHBOARD_FILE = WEB_DIR / "dashboard.html"
 THEME_CSS = WEB_DIR / "theme.css"
-DASHBOARD_CSS = WEB_DIR / "dashboard.css"
-DASHBOARD_JS = WEB_DIR / "dashboard.js"
+APP_CSS = WEB_DIR / "app.css"
+WORKBENCH_CSS = WEB_DIR / "workbench.css"
+APP_NAV_CSS = WEB_DIR / "app-nav.css"
 SETTINGS_FILE = WEB_DIR / "settings.html"
 SETTINGS_CSS = WEB_DIR / "settings.css"
 SETTINGS_JS = WEB_DIR / "settings.js"
-KERNEL_FILE = WEB_DIR / "kernel.html"
-KERNEL_CSS = WEB_DIR / "kernel.css"
 MANIFEST_FILE = WEB_DIR / "manifest.webmanifest"
 SERVICE_WORKER = WEB_DIR / "sw.js"
 ICON_SVG = WEB_DIR / "icon.svg"
 ICON_192 = WEB_DIR / "icon-192.png"
 ICON_512 = WEB_DIR / "icon-512.png"
+
+APPROVAL_TIMEOUT = 180.0
+MAX_TREE_ENTRIES = 800
+MAX_PREVIEW_BYTES = 256 * 1024
+
 
 
 def make_provider(config: Config):
@@ -50,23 +86,76 @@ def make_provider(config: Config):
         config.model,
         config.temperature,
         timeout=config.timeout,
+        max_tokens=config.max_tokens,
+        include_usage=config.include_usage,
+        send_reasoning_effort=config.send_reasoning_effort,
     )
 
 
 class AppState:
-    def __init__(self, config: Config) -> None:
+    """一个项目的运行时状态：会话、记忆、配置、能力包、Agent 沙箱。"""
+
+    def __init__(self, config: Config, project: Project | None = None) -> None:
         self.config = config
+        self.project = project
         self.skills = load_skills(config.skills_dir)
-        self.tools = build_tools()
+        self.memory = EvidenceStore(config.state_dir / "memory")
         self.provider = make_provider(config)
         self.sessions: dict[str, Session] = {}
+        self.todos: dict[str, TodoList] = {}
+        self.approvals: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Future]] = {}
+        self.running: dict[str, dict[str, Any]] = {}
+        self.usage: dict[str, dict[str, Any]] = {}
         self.lock = threading.Lock()
+        self.agent_root = config.state_dir / "workspace"
+        self.agent_root.mkdir(parents=True, exist_ok=True)
+        self.agent_workspace = Workspace(self.agent_root)
+
+    @property
+    def project_id(self) -> str:
+        return self.project.id if self.project else ""
+
+    @property
+    def project_name(self) -> str:
+        return self.project.name if self.project else ""
+
+    @property
+    def project_path(self) -> str:
+        return str(self.config.workspace)
+
+    def record_usage(self, session_id: str, payload: dict[str, Any]) -> None:
+        """累计每个会话的 token 用量，工作台用来显示这一轮花了多少。"""
+        with self.lock:
+            current = self.usage.setdefault(
+                session_id,
+                {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "turns": 0},
+            )
+            current["prompt_tokens"] = int(payload.get("prompt_tokens", 0))
+            current["completion_tokens"] = int(payload.get("completion_tokens", 0))
+            current["total_tokens"] = int(payload.get("total_tokens", 0))
+            current["estimated"] = bool(payload.get("estimated"))
+            current["turns"] = current.get("turns", 0) + 1
 
     def reconfigure(self, config: Config) -> None:
         """运行时换模型：会话与工具保留，只替换 provider 和参数。"""
         with self.lock:
             self.config = config
             self.provider = make_provider(config)
+
+    def todos_for(self, session_id: str) -> TodoList:
+        with self.lock:
+            todos = self.todos.get(session_id)
+            if todos is None:
+                todos = TodoList()
+                self.todos[session_id] = todos
+            return todos
+
+    def tool_catalog(self) -> list[dict[str, Any]]:
+        """工具清单只读，构造一次即可复用。"""
+        if not hasattr(self, "_tool_catalog"):
+            registry = build_tools(self.agent_root, TodoList())
+            self._tool_catalog = ToolGateway(registry).describe()
+        return self._tool_catalog
 
     def settings_payload(self) -> dict[str, Any]:
         config = self.config
@@ -80,11 +169,15 @@ class AppState:
             "max_steps": config.max_steps,
             "max_tokens": config.max_tokens,
             "timeout": config.timeout,
+            "context_tokens": config.context_tokens,
+            "include_usage": config.include_usage,
+            "send_reasoning_effort": config.send_reasoning_effort,
             "workspace": str(config.workspace),
             "source": config.settings_source,
             "backup_available": config.settings_path.with_suffix(".json.bak").exists(),
             "presets": PROVIDER_PRESETS,
         }
+
 
     def session(self, session_id: str | None) -> Session:
         key = session_id or "main"
@@ -148,9 +241,136 @@ class AppState:
             return "mock（离线）"
         return self.config.model
 
-    @property
-    def runs_root(self) -> Path:
-        return self.config.state_dir / "eval" / "runs"
+
+def _session_markdown(session: Session) -> str:
+    """把会话导出成可直接分享的 Markdown。"""
+    lines = [
+        f"# {session.title()}",
+        "",
+        f"- 会话：`{session.id}`",
+        f"- 消息数：{len(session.messages)}",
+        "",
+    ]
+    for message in session.messages:
+        text = (message.content or "").strip()
+        if not text:
+            continue
+        if message.role == "user":
+            lines += ["## 用户", "", text, ""]
+        elif message.role == "assistant":
+            lines += ["## Zgent", "", text, ""]
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _tree_entries(root: Path, limit: int = MAX_TREE_ENTRIES) -> list[dict[str, Any]]:
+    """把工作区拍平成前端可直接渲染的条目列表（目录在前，同级按名称）。"""
+    entries: list[dict[str, Any]] = []
+    for base, dirs, names in os.walk(root):
+        dirs[:] = sorted(name for name in dirs if name not in EXCLUDED_DIRS)
+        relative_base = Path(base).relative_to(root)
+        for name in dirs:
+            entries.append({
+                "path": (relative_base / name).as_posix(),
+                "type": "dir",
+                "size": 0,
+            })
+        for name in sorted(names):
+            if name.endswith(".pyc"):
+                continue
+            path = Path(base) / name
+            try:
+                size = path.stat().st_size
+            except OSError:
+                continue
+            entries.append({
+                "path": (relative_base / name).as_posix(),
+                "type": "file",
+                "size": size,
+            })
+        if len(entries) >= limit:
+            break
+    entries.sort(key=lambda item: (item["type"] != "dir", item["path"].lower()))
+    return entries[:limit]
+
+
+class ProjectManager:
+    """按项目切换运行时状态。
+
+    每个项目一套独立的 AppState：会话、配置、记忆、Agent 沙箱都不串。
+    项目注册表放在应用级目录，不随项目切换而移动。
+    """
+
+    def __init__(self, base: Config) -> None:
+        self.base = base
+        self.registry = ProjectRegistry.load(base.app_state_dir)
+        self._states: dict[str, AppState] = {}
+        if not self.registry.projects:
+            self.registry.add(base.workspace)
+            self.registry.set_active(self.registry.projects[0].id)
+            self.registry.save()
+
+    # ------------------------------------------------------------------ 取状态
+
+    def state(self, project_id: str | None = None) -> AppState:
+        """拿到指定项目（缺省为当前项目）的运行时状态。"""
+        target = project_id or self.registry.active_id
+        if target and target in self._states:
+            return self._states[target]
+        project = self.registry.get(target) if target else None
+        if project is None:
+            project = self.registry.active
+        if project is None:
+            # 注册表空了：退回启动目录，保证服务还能用。
+            project = self.registry.add(self.base.workspace)
+            self.registry.set_active(project.id)
+            self.registry.save()
+        config = self.base.for_project(Path(project.path))
+        state = AppState(config, project=project)
+        self._states[project.id] = state
+        return state
+
+    # ------------------------------------------------------------------ 项目表
+
+    def list(self) -> list[dict[str, Any]]:
+        rows = []
+        for project in self.registry.list():
+            rows.append({**project.to_dict(), "active": project.id == self.registry.active_id})
+        return rows
+
+    def payload(self) -> dict[str, Any]:
+        return {
+            "projects": self.list(),
+            "active": self.registry.active_id,
+        }
+
+    def add(self, path: Path, name: str = "") -> dict[str, Any]:
+        """登记新项目：复制当前项目的配置过去，免得每次都要重填密钥。"""
+        current = self.state()
+        project = self.registry.add(path, name)
+        if project.id not in self._states:
+            target_settings = Path(project.path) / ".zgent" / "settings.json"
+            source_settings = current.config.settings_path
+            if not target_settings.exists() and source_settings.exists():
+                try:
+                    target_settings.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(source_settings, target_settings)
+                except OSError:
+                    pass
+        self.registry.save()
+        return project.to_dict()
+
+    def remove(self, project_id: str) -> bool:
+        removed = self.registry.remove(project_id)
+        if removed:
+            self._states.pop(project_id, None)
+            self.registry.save()
+        return removed
+
+    def activate(self, project_id: str) -> AppState:
+        if not self.registry.set_active(project_id):
+            return self.state()
+        self.registry.save()
+        return self.state(project_id)
 
 
 class ZgentServer(ThreadingHTTPServer):
@@ -158,32 +378,51 @@ class ZgentServer(ThreadingHTTPServer):
 
     def __init__(self, address: tuple[str, int], config: Config) -> None:
         super().__init__(address, Handler)
-        self.state = AppState(config)
+        self.projects = ProjectManager(config)
 
-    def bootstrap(self, session_id: str | None = None) -> dict[str, Any]:
+    @property
+    def state(self) -> AppState:
+        """当前项目的运行时状态（兼容旧代码里 server.state 的写法）。"""
+        return self.projects.state()
+
+    def bootstrap(self, session_id: str | None = None, project_id: str | None = None) -> dict[str, Any]:
+        state = self.projects.state(project_id)
         # 优先恢复页面记住的会话；其次接着上次聊过的会话，避免刷新就丢上下文。
-        session = self.state.load_session(session_id) if session_id else None
+        session = state.load_session(session_id) if session_id else None
         if session is None:
-            with self.state.lock:
-                session = self.state.sessions.get("main")
+            with state.lock:
+                session = state.sessions.get("main")
             if session is None:
-                latest = Session.latest(self.state.config.sessions_dir)
-                session = self.state.load_session(latest.id) if latest else None
+                latest = Session.latest(state.config.sessions_dir)
+                session = state.load_session(latest.id) if latest else None
             if session is None:
-                session = self.state.session(None)
+                session = state.session(None)
+        # 统一按 session.id 可寻址：首次启动走 "main" 时也能被后续 /api/chat 接上。
+        with state.lock:
+            state.sessions[session.id] = session
         history = [
             {"role": message.role, "content": message.content}
             for message in session.messages
             if message.role in {"user", "assistant"} and message.content.strip()
         ]
+        todos = state.todos_for(session.id)
         return {
-            "model": self.state.model_label,
-            "workspace": str(self.state.config.workspace),
+            "model": state.model_label,
+            "workspace": str(state.config.workspace),
+            "agent_root": str(state.agent_root),
+            "project": state.project.to_dict() if state.project else {},
+            "projects": self.projects.payload(),
             "session": session.id,
+            "running": session.id in state.running,
             "messages": history,
+            "todos": todos.to_dict() if todos.items else None,
+            "tools": state.tool_catalog(),
+            "usage": state.usage.get(session.id),
+            "context_tokens": state.config.context_tokens,
+            "provider": state.config.provider,
             "skills": [
                 {"name": skill.name, "description": skill.description}
-                for skill in self.state.skills.values()
+                for skill in state.skills.values()
             ],
         }
 
@@ -224,20 +463,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         route, _, query = self.path.partition("?")
+        params = parse_qs(query)
+        project_id = (params.get("project") or [None])[0]
+        state = self.server.projects.state(project_id)
         if route in {"/", "/index.html"}:
             self._send_file(INDEX_FILE)
-        elif route in {"/eval", "/eval/"}:
-            self._send_file(DASHBOARD_FILE)
         elif route == "/theme.css":
             self._send_file(THEME_CSS)
-        elif route == "/dashboard.css":
-            self._send_file(DASHBOARD_CSS)
-        elif route == "/dashboard.js":
-            self._send_file(DASHBOARD_JS)
-        elif route in {"/kernel", "/kernel/"}:
-            self._send_file(KERNEL_FILE)
-        elif route == "/kernel.css":
-            self._send_file(KERNEL_CSS)
+        elif route == "/app.css":
+            self._send_file(APP_CSS)
+        elif route == "/app-nav.css":
+            self._send_file(APP_NAV_CSS)
+        elif route == "/workbench.css":
+            self._send_file(WORKBENCH_CSS)
         elif route in {"/settings", "/settings/"}:
             self._send_file(SETTINGS_FILE)
         elif route == "/settings.css":
@@ -255,38 +493,105 @@ class Handler(BaseHTTPRequestHandler):
         elif route == "/icon-512.png":
             self._send_file(ICON_512)
         elif route == "/api/settings":
-            self._send_json(self.server.state.settings_payload())
+            self._send_json(state.settings_payload())
+        elif route == "/api/projects":
+            self._send_json(self.server.projects.payload())
+        elif route == "/api/modes":
+            self._send_json({
+                "efforts": [
+                    {"value": value, "label": EFFORT_LABELS.get(value, value)}
+                    for value in EFFORT_LEVELS
+                ],
+                "permissions": [
+                    {"value": value, "label": PERMISSION_LABELS.get(value, value), "hint": PERMISSION_HINTS.get(value, "")}
+                    for value in PERMISSION_MODES
+                ],
+                "run_modes": [
+                    {"value": value, "label": RUN_MODE_LABELS.get(value, value), "hint": RUN_MODE_HINTS.get(value, "")}
+                    for value in RUN_MODES
+                ],
+                "defaults": {
+                    "effort": DEFAULT_EFFORT,
+                    "permission": DEFAULT_PERMISSION,
+                    "run_mode": DEFAULT_RUN_MODE,
+                },
+            })
         elif route == "/api/bootstrap":
-            params = parse_qs(query)
             requested = (params.get("session") or [None])[0]
-            self._send_json(self.server.bootstrap(requested))
+            self._send_json(self.server.bootstrap(requested, project_id))
+        elif route == "/api/tools":
+            self._send_json({"tools": state.tool_catalog()})
         elif route == "/api/sessions":
-            self._send_json({"sessions": list_sessions(self.server.state.config.sessions_dir)})
+            self._send_json({"sessions": list_sessions(state.config.sessions_dir)})
+        elif route.startswith("/api/sessions/") and route.endswith("/export"):
+            session_id = route[len("/api/sessions/") : -len("/export")]
+            session = state.load_session(session_id)
+            if session is None:
+                self._send_json({"error": "会话不存在"}, 404)
+                return
+            body = _session_markdown(session).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/markdown; charset=utf-8")
+            self.send_header("Content-Disposition", f'attachment; filename="{session.id}.md"')
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
         elif route.startswith("/api/sessions/"):
             session_id = route.removeprefix("/api/sessions/")
-            session = self.server.state.load_session(session_id)
+            session = state.load_session(session_id)
             if session is None:
                 self._send_json({"error": "会话不存在"}, 404)
             else:
+                todos = state.todos_for(session.id)
                 self._send_json({
                     "session": session.id,
+                    "todos": todos.to_dict() if todos.items else None,
                     "messages": [
                         {"role": message.role, "content": message.content}
                         for message in session.messages
                         if message.role in {"user", "assistant"} and message.content.strip()
                     ],
                 })
-        elif route == "/api/eval/runs":
-            self._send_json(list_runs(self.server.state.runs_root))
-        elif route.startswith("/api/eval/runs/"):
-            run_id = route.removeprefix("/api/eval/runs/")
-            detail = run_detail(self.server.state.runs_root, run_id)
-            if detail is None:
-                self._send_json({"error": "run not found"}, 404)
-            else:
-                self._send_json(detail)
+        elif route == "/api/files":
+            self._send_json({
+                "root": str(state.agent_root),
+                "entries": _tree_entries(state.agent_root),
+            })
+        elif route == "/api/file":
+            relative = (params.get("path") or [""])[0]
+            self._read_workspace_file(relative, state)
         else:
             self._send_json({"error": "not found"}, 404)
+
+    def _read_workspace_file(self, relative: str, state: AppState | None = None) -> None:
+        state = state or self.server.state
+        if not relative:
+            self._send_json({"error": "缺少 path 参数"}, 400)
+            return
+        try:
+            target = state.agent_workspace.resolve(relative)
+        except PermissionError as exc:
+            self._send_json({"error": str(exc)}, 403)
+            return
+        if not target.is_file():
+            self._send_json({"error": "文件不存在"}, 404)
+            return
+        try:
+            raw = target.read_bytes()[:MAX_PREVIEW_BYTES]
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            self._send_json({"error": "二进制文件，不支持预览"}, 415)
+            return
+        except OSError as exc:
+            self._send_json({"error": f"读取失败：{exc}"}, 500)
+            return
+        self._send_json({
+            "path": relative,
+            "size": target.stat().st_size,
+            "truncated": target.stat().st_size > MAX_PREVIEW_BYTES,
+            "content": text,
+        })
+
 
     def do_POST(self) -> None:
         route = self.path.split("?", 1)[0]
@@ -301,36 +606,121 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({"error": "bad payload"}, 400)
             return
 
+        project_id = str(payload.get("project") or "") or None
+        state = self.server.projects.state(project_id)
+
         if route == "/api/session":
-            session = self.server.state.create_session()
+            session = state.create_session()
             self._send_json({"session": session.id})
+        elif route == "/api/projects":
+            self._add_project(payload)
+        elif route == "/api/projects/activate":
+            self._activate_project(payload)
+        elif (match := re.fullmatch(r"/api/projects/([0-9a-f]{6,32})", route)):
+            if not self.server.projects.remove(match.group(1)):
+                self._send_json({"error": "项目不存在"}, 404)
+            else:
+                self._send_json({"removed": match.group(1), **self.server.projects.payload()})
         elif (match := re.fullmatch(r"/api/sessions/([^/]+)/(title|delete)", route)):
             session_id, action = match.group(1), match.group(2)
             if action == "title":
                 title = str(payload.get("title") or "").strip()
-                if not self.server.state.rename_session(session_id, title):
+                if not state.rename_session(session_id, title):
                     self._send_json({"error": "会话不存在"}, 404)
                 else:
                     self._send_json({"session": session_id, "title": " ".join(title.split())[:60]})
-            elif not self.server.state.delete_session(session_id):
+            elif not state.delete_session(session_id):
                 self._send_json({"error": "会话不存在"}, 404)
             else:
+                state.todos.pop(session_id, None)
                 self._send_json({"deleted": session_id})
+        elif (match := re.fullmatch(r"/api/approvals/([0-9a-f]{6,32})", route)):
+            self._resolve_approval(match.group(1), bool(payload.get("approved")), state)
         elif route == "/api/chat":
             self._chat(payload)
+        elif route == "/api/cancel":
+            self._cancel_run(payload)
         elif route == "/api/settings":
             self._save_settings(payload)
         elif route == "/api/settings/test":
-            self._test_settings(payload)
+            self._test_settings(payload, state)
         elif route == "/api/settings/reset":
-            self._reset_settings()
+            self._reset_settings(state)
         elif route == "/api/settings/restore":
-            self._restore_settings()
+            self._restore_settings(state)
         else:
             self._send_json({"error": "not found"}, 404)
 
+    def do_DELETE(self) -> None:
+        """只支持一件事：把项目从注册表里摘掉（不删用户目录里的任何文件）。"""
+        route = self.path.split("?", 1)[0]
+        match = re.fullmatch(r"/api/projects/([0-9a-f]{6,32})", route)
+        if not match:
+            self._send_json({"error": "not found"}, 404)
+            return
+        if not self.server.projects.remove(match.group(1)):
+            self._send_json({"error": "项目不存在"}, 404)
+            return
+        self._send_json({"removed": match.group(1), **self.server.projects.payload()})
+
+    def _add_project(self, payload: dict[str, Any]) -> None:
+        """登记一个新项目。"""
+        raw_path = str(payload.get("path") or "").strip()
+        if not raw_path:
+            self._send_json({"error": "缺少项目路径"}, 400)
+            return
+        target = Path(raw_path).expanduser()
+        if not target.is_dir():
+            self._send_json({"error": f"目录不存在：{target}"}, 400)
+            return
+        name = sanitize_name(str(payload.get("name") or ""), target.name or "项目")
+        project = self.server.projects.add(target, name)
+        self._send_json({"project": project, **self.server.projects.payload()})
+
+    def _activate_project(self, payload: dict[str, Any]) -> None:
+        """切换当前项目：会话、配置、记忆、沙箱整套跟着换。"""
+        project_id = str(payload.get("id") or "").strip()
+        if not project_id:
+            self._send_json({"error": "缺少项目 id"}, 400)
+            return
+        state = self.server.projects.activate(project_id)
+        self._send_json({
+            "project": state.project.to_dict() if state.project else {},
+            **self.server.projects.payload(),
+        })
+
+    def _resolve_approval(self, approval_id: str, approved: bool, state: AppState) -> None:
+        """把用户的批准结论送回正在等待的 Agent 协程（跨线程唤醒）。
+
+        审批挂在发起它的那个项目上，所以必须按项目找，不能只看"当前项目"。
+        """
+        entry = state.approvals.get(approval_id)
+        if entry is None:
+            self._send_json({"error": "审批已失效"}, 404)
+            return
+        loop, future = entry
+
+        def resolve() -> None:
+            if not future.done():
+                future.set_result(approved)
+
+        loop.call_soon_threadsafe(resolve)
+        self._send_json({"id": approval_id, "approved": approved})
+
+
+    def _cancel_run(self, payload: dict[str, Any]) -> None:
+        """跨线程取消正在运行的任务：从另一个标签页或刷新后的页面都能停。"""
+        state = self.server.projects.state(str(payload.get("project") or "") or None)
+        session_id = str(payload.get("session") or "")
+        entry = state.running.get(session_id)
+        if not entry or entry.get("task") is None:
+            self._send_json({"cancelled": False, "reason": "没有正在运行的任务"}, 404)
+            return
+        entry["loop"].call_soon_threadsafe(entry["task"].cancel)
+        self._send_json({"cancelled": True, "session": session_id})
+
     def _save_settings(self, payload: dict[str, Any]) -> None:
-        state = self.server.state
+        state = self.server.projects.state(str(payload.get("project") or "") or None)
         current = state.config
         provider = str(payload.get("provider") or current.provider)
         if provider not in {"openai", "mock", "offline"}:
@@ -354,9 +744,22 @@ class Handler(BaseHTTPRequestHandler):
             max_steps = number("max_steps", current.max_steps, 1, 100)
             max_tokens = number("max_tokens", current.max_tokens, 1, 200000, nullable=True)
             timeout = number("timeout", current.timeout, 1, 3600)
+            context_tokens = number("context_tokens", current.context_tokens, 512, 1000000)
         except ValueError as exc:
             self._send_json({"error": str(exc)}, 400)
             return
+
+        include_usage = payload.get("include_usage")
+        if isinstance(include_usage, str):
+            include_usage = include_usage.strip().lower() in {"1", "true", "yes", "on"}
+        if not isinstance(include_usage, bool):
+            include_usage = current.include_usage
+
+        send_effort = payload.get("send_reasoning_effort")
+        if isinstance(send_effort, str):
+            send_effort = send_effort.strip().lower() in {"1", "true", "yes", "on"}
+        if not isinstance(send_effort, bool):
+            send_effort = current.send_reasoning_effort
 
         base_url = str(payload.get("base_url") or "").strip().rstrip("/") or current.base_url
         model = str(payload.get("model") or "").strip() or current.model
@@ -380,7 +783,11 @@ class Handler(BaseHTTPRequestHandler):
             max_steps=max_steps,
             max_tokens=max_tokens,
             timeout=timeout,
+            context_tokens=context_tokens,
+            include_usage=include_usage,
+            send_reasoning_effort=send_effort,
             workspace=current.workspace,
+            app_dir=current.app_dir,
         )
         # 保存前留一份上一版，避免误点预设后无法找回已调好的配置。
         try:
@@ -397,7 +804,7 @@ class Handler(BaseHTTPRequestHandler):
         state.reconfigure(config)
         self._send_json({**state.settings_payload(), "saved": True, "path": str(path)})
 
-    def _test_settings(self, payload: dict[str, Any]) -> None:
+    def _test_settings(self, payload: dict[str, Any], state: AppState) -> None:
         provider = str(payload.get("provider") or "openai")
         if provider in {"mock", "offline"}:
             self._send_json({
@@ -414,7 +821,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({"error": "请填写有效的 Base URL"}, 400)
             return
         key_raw = payload.get("api_key")
-        api_key = str(key_raw).strip() if key_raw else self.server.state.config.api_key
+        api_key = str(key_raw).strip() if key_raw else state.config.api_key
 
         started = time.monotonic()
         try:
@@ -453,8 +860,7 @@ class Handler(BaseHTTPRequestHandler):
             "message": f"连接成功，发现 {len(models)} 个模型",
         })
 
-    def _reset_settings(self) -> None:
-        state = self.server.state
+    def _reset_settings(self, state: AppState) -> None:
         path = state.config.settings_path
         if path.exists():
             try:
@@ -462,13 +868,12 @@ class Handler(BaseHTTPRequestHandler):
             except OSError as exc:
                 self._send_json({"error": f"删除设置失败：{exc}"}, 500)
                 return
-        config = Config.from_env(state.config.workspace)
+        config = Config.from_env(state.config.workspace, state.config.app_dir)
         state.reconfigure(config)
         self._send_json({**state.settings_payload(), "reset": True})
 
-    def _restore_settings(self) -> None:
+    def _restore_settings(self, state: AppState) -> None:
         """把上一版 settings.json.bak 恢复回来。"""
-        state = self.server.state
         path = state.config.settings_path
         backup = path.with_suffix(".json.bak")
         if not backup.exists():
@@ -490,7 +895,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({"error": f"备份当前配置失败：{exc}"}, 500)
             return
         for key in ("provider", "base_url", "model", "api_key", "temperature",
-                    "max_steps", "max_tokens", "timeout"):
+                    "max_steps", "max_tokens", "timeout", "context_tokens", "include_usage",
+                    "send_reasoning_effort"):
             if key in data and data[key] is not None:
                 setattr(current, key, data[key])
         try:
@@ -507,17 +913,31 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({"error": "empty message"}, 400)
             return
 
-        state = self.server.state
+        state = self.server.projects.state(str(payload.get("project") or "") or None)
         session = state.session(payload.get("session"))
         skill = state.skills.get(payload.get("skill") or "")
-        agent = Agent(
-            provider=state.provider,
-            tools=state.tools,
-            session=session,
-            system_prompt=build_system_prompt(skill, str(state.config.workspace)),
-            max_steps=state.config.max_steps,
-            skill_name=skill.name if skill else None,
+        with state.lock:
+            busy = session.id in state.running
+            if not busy:
+                state.running[session.id] = {"loop": None, "task": None, "started_at": time.time()}
+        if busy:
+            self._send_json({"error": "该会话已有任务在运行，请先停止或等待完成"}, 409)
+            return
+        raw_acceptance = payload.get("acceptance")
+        acceptance = (
+            [str(item).strip()[:500] for item in raw_acceptance if str(item).strip()][:20]
+            if isinstance(raw_acceptance, list)
+            else []
         )
+        try:
+            max_repairs = max(0, min(5, int(payload.get("max_repairs", 1))))
+        except (TypeError, ValueError):
+            max_repairs = 1
+
+        # 输入区的三个标准件：推理档位、权限模式、计划/执行。
+        effort = normalize_effort(payload.get("effort"))
+        permission = normalize_permission(payload.get("permission"))
+        run_mode = normalize_run_mode(payload.get("run_mode"))
 
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -526,18 +946,140 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
         try:
-            asyncio.run(self._pump(agent, text))
+            asyncio.run(
+                self._pump(
+                    session=session,
+                    text=text,
+                    skill=skill,
+                    acceptance=acceptance,
+                    verify=bool(payload.get("verify")),
+                    max_repairs=max_repairs,
+                    effort=effort,
+                    permission=permission,
+                    run_mode=run_mode,
+                    state=state,
+                )
+            )
         except (BrokenPipeError, ConnectionResetError):
             pass
+        finally:
+            # _pump 未启动就失败时，清掉占位，避免会话被永久标记为运行中。
+            with state.lock:
+                entry = state.running.get(session.id)
+                if entry is not None and entry.get("task") is None:
+                    state.running.pop(session.id, None)
 
-    async def _pump(self, agent: Agent, text: str) -> None:
-        async for event in agent.run(text):
-            line = f"data: {json.dumps(event.to_dict(), ensure_ascii=False)}\n\n"
+    async def _pump(
+        self,
+        session: Session,
+        text: str,
+        skill: Any,
+        acceptance: list[str],
+        verify: bool,
+        max_repairs: int,
+        effort: str = DEFAULT_EFFORT,
+        permission: str = DEFAULT_PERMISSION,
+        run_mode: str = DEFAULT_RUN_MODE,
+        state: AppState | None = None,
+    ) -> None:
+        """事件流与审批共用一条队列：Agent 协程往队列里放事件，主协程负责写 SSE。"""
+        state = state or self.server.state
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue[Event | None] = asyncio.Queue()
+
+        async def approver(name: str, args: dict[str, Any]) -> bool:
+            approval_id = uuid.uuid4().hex[:12]
+            future: asyncio.Future[bool] = loop.create_future()
+            state.approvals[approval_id] = (loop, future)
+            await queue.put(Event("approval_required", {
+                "id": approval_id,
+                "name": name,
+                "arguments": json.dumps(args, ensure_ascii=False, default=str),
+            }))
             try:
-                self.wfile.write(line.encode("utf-8"))
-                self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError):
-                break
+                approved = await asyncio.wait_for(future, timeout=APPROVAL_TIMEOUT)
+            except (asyncio.TimeoutError, asyncio.CancelledError):
+                approved = False
+            finally:
+                state.approvals.pop(approval_id, None)
+            await queue.put(Event("approval_resolved", {
+                "id": approval_id,
+                "name": name,
+                "approved": approved,
+            }))
+            return approved
+
+        todos = state.todos_for(session.id)
+        registry = build_tools(
+            state.agent_root,
+            todos,
+            project_dir=state.config.workspace,
+        )
+        provider = state.provider
+        with_effort = getattr(provider, "with_effort", None)
+        if callable(with_effort):
+            provider = with_effort(effort)
+        agent = Agent(
+            provider=provider,
+            tools=registry,
+            session=session,
+            system_prompt=build_system_prompt(skill, str(state.agent_root)),
+            max_steps=state.config.max_steps,
+            skill_name=skill.name if skill else None,
+            gateway=ToolGateway(registry, approver=approver, approval_mode=permission),
+            memory=state.memory,
+            skills=state.skills,
+            auto_skill=skill is None,
+            model_verification=verify,
+            acceptance=acceptance,
+            max_repairs=max_repairs,
+            todos=todos,
+            context_budget=ContextBudget(max_tokens=state.config.context_tokens),
+            # 输入区的三个标准件直接进任务契约：档位缩放执行预算，
+            # 权限决定要不要问人，计划模式决定能不能动手。
+            effort=effort,
+            permission=permission,
+            run_mode=run_mode,
+        )
+
+        async def produce() -> None:
+            try:
+                async for event in agent.run(text):
+                    if event.type == "usage":
+                        state.record_usage(session.id, event.data)
+                    await queue.put(event)
+            except asyncio.CancelledError:
+                queue.put_nowait(Event("run_cancelled", {"session": session.id}))
+                raise
+            except Exception as exc:  # 兜底：任何异常都要让前端看到，而不是静默断流
+                await queue.put(Event("error", {"message": f"{type(exc).__name__}: {exc}"}))
+            finally:
+                queue.put_nowait(None)
+
+        producer = asyncio.create_task(produce())
+        with state.lock:
+            entry = state.running.setdefault(session.id, {})
+            entry.update({"loop": loop, "task": producer})
+        try:
+            while True:
+                event = await queue.get()
+                if event is None:
+                    break
+                line = f"data: {json.dumps(event.to_dict(), ensure_ascii=False)}\n\n"
+                try:
+                    self.wfile.write(line.encode("utf-8"))
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError):
+                    break
+        finally:
+            if not producer.done():
+                producer.cancel()
+            for approval_id, (_loop, future) in list(state.approvals.items()):
+                if not future.done():
+                    future.cancel()
+                state.approvals.pop(approval_id, None)
+            with state.lock:
+                state.running.pop(session.id, None)
 
 
 def main() -> None:
@@ -559,7 +1101,7 @@ def main() -> None:
     args = parser.parse_args()
 
     workspace = Path(args.workspace).expanduser().resolve()
-    config = Config.from_env(workspace)
+    config = Config.from_env(workspace, default_app_dir())
     if args.provider:
         config.provider = args.provider
 
@@ -567,7 +1109,8 @@ def main() -> None:
     url = f"http://{args.host}:{args.port}"
     skills = " / ".join(server.state.skills) or "无"
     print(f"Zgent Web · {url}")
-    print(f"模型 {server.state.model_label} · 体验包 {skills}")
+    print(f"模型 {server.state.model_label} · 能力包 {skills}")
+    print(f"工作区 {server.state.agent_root}")
     print("Ctrl+C 停止")
 
     if not args.no_open:

@@ -1,0 +1,94 @@
+/* ==========================================================================
+   Zgent shared workspace navigation
+   One set of destinations, one active-state rule, one mobile fallback.
+   ========================================================================== */
+
+.app-nav {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 100%;
+  flex: 0 0 auto;
+}
+.app-nav a {
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  color: var(--ink-3);
+  font-size: 12.5px;
+  line-height: 1;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.app-nav a:hover {
+  background: var(--surface-3);
+  color: var(--ink-1);
+}
+.app-nav a[aria-current="page"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* Mobile fallback: a quiet menu instead of a squeezed nav row. */
+.app-nav-menu {
+  display: none;
+  position: relative;
+  flex: 0 0 auto;
+}
+.app-nav-menu summary {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  color: var(--ink-3);
+  cursor: pointer;
+  list-style: none;
+}
+.app-nav-menu summary::-webkit-details-marker { display: none; }
+.app-nav-menu summary:hover { background: var(--surface-3); color: var(--ink-1); }
+.app-nav-menu[open] summary { background: var(--accent-soft); color: var(--accent); }
+.app-nav-menu summary svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+.app-nav-menu nav {
+  position: absolute;
+  right: 0;
+  top: 42px;
+  z-index: 80;
+  display: grid;
+  gap: 2px;
+  width: 178px;
+  padding: 6px;
+  border-radius: 12px;
+  background: var(--surface-1);
+  box-shadow: var(--shadow-pop);
+}
+.app-nav-menu nav a {
+  display: flex;
+  align-items: center;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 8px;
+  color: var(--ink-2);
+  font-size: 12.5px;
+}
+.app-nav-menu nav a:hover { background: var(--surface-3); color: var(--ink-1); }
+.app-nav-menu nav a[aria-current="page"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+@media (max-width: 760px) {
+  .app-nav { display: none; }
+  .app-nav-menu { display: block; }
+}

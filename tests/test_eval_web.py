@@ -3,7 +3,10 @@ from __future__ import annotations
 import json
 import threading
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.request import urlopen
+
+import pytest
 
 from zgent.config import Config
 from zgent.eval.web import list_runs, run_detail
@@ -116,27 +119,31 @@ def test_run_detail_enriches_task_state_and_rejects_bad_id(tmp_path: Path):
     assert run_detail(runs_root, "missing") is None
 
 
-def test_web_server_exposes_read_only_eval_dashboard(tmp_path: Path):
-    runs_root = tmp_path / ".zgent" / "eval" / "runs"
-    _write_run(runs_root)
+def test_web_server_retires_research_pages_and_serves_workbench_apis(tmp_path: Path):
     config = Config(workspace=tmp_path, provider="mock")
     server = ZgentServer(("127.0.0.1", 0), config)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     base = f"http://127.0.0.1:{server.server_address[1]}"
     try:
-        with urlopen(base + "/eval") as response:
-            assert response.status == 200
-            assert "研究看板" in response.read().decode("utf-8")
-        with urlopen(base + "/dashboard.js") as response:
-            assert response.headers.get_content_type() == "application/javascript"
-            assert "loadRuns" in response.read().decode("utf-8")
-        with urlopen(base + "/api/eval/runs") as response:
-            data = json.loads(response.read().decode("utf-8"))
-            assert data["runs"][0]["id"] == "v3-demo"
-        with urlopen(base + "/api/eval/runs/v3-demo") as response:
-            data = json.loads(response.read().decode("utf-8"))
-            assert data["results"][0]["task"]["execution"]["test_detail"] == "1 passed"
+        for retired in ("/kernel", "/eval", "/api/eval/runs"):
+            with pytest.raises(HTTPError) as caught:
+                urlopen(base + retired)
+            assert caught.value.code == 404
+
+        with urlopen(base + "/api/tools") as response:
+            tools = json.loads(response.read().decode("utf-8"))["tools"]
+        names = {tool["name"] for tool in tools}
+        assert {"todo_write", "read_file", "write_file", "run_command", "web_search"} <= names
+        assert next(tool for tool in tools if tool["name"] == "run_command")["requires_approval"] is True
+
+        (server.state.agent_root / "note.md").write_text("hello", encoding="utf-8")
+        with urlopen(base + "/api/files") as response:
+            entries = json.loads(response.read().decode("utf-8"))["entries"]
+        assert any(entry["path"] == "note.md" and entry["type"] == "file" for entry in entries)
+
+        with urlopen(base + "/api/file?path=note.md") as response:
+            assert json.loads(response.read().decode("utf-8"))["content"] == "hello"
     finally:
         server.shutdown()
         server.server_close()

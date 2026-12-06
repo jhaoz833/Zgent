@@ -12,6 +12,30 @@ const state = {
   presetToken: 0,
 };
 
+/* 设置按项目保存：URL 里带 project 就改那个项目，否则改当前项目。 */
+const PROJECT_KEY = "zgent.project";
+
+function currentProject() {
+  try {
+    const fromQuery = new URLSearchParams(location.search).get("project");
+    if (fromQuery) return fromQuery;
+    return localStorage.getItem(PROJECT_KEY) || "";
+  } catch (error) {
+    return "";
+  }
+}
+
+function projectUrl(path) {
+  const url = new URL(path, location.origin);
+  const project = currentProject();
+  if (project) url.searchParams.set("project", project);
+  return url.pathname + url.search;
+}
+
+function projectBody(values) {
+  return { project: currentProject(), ...(values || {}) };
+}
+
 function toast(message, tone = "") {
   const box = $("toast");
   box.textContent = message;
@@ -31,6 +55,9 @@ function formValues() {
     max_steps: Number($("maxSteps").value),
     max_tokens: $("maxTokens").value.trim() === "" ? null : Number($("maxTokens").value),
     timeout: Number($("timeout").value),
+    context_tokens: Number($("contextTokens").value),
+    include_usage: $("includeUsage").checked,
+    send_reasoning_effort: $("sendReasoningEffort").checked,
   };
 }
 
@@ -43,6 +70,7 @@ function markDirty() {
   $("dirtyHint").textContent = dirty ? "有未保存的改动" : "所有改动已保存";
   $("dirtyHint").classList.toggle("dirty", dirty);
   $("saveButton").disabled = !dirty;
+  if ($("saveTop")) $("saveTop").disabled = !dirty;
   return dirty;
 }
 
@@ -138,7 +166,7 @@ async function applyPreset(id) {
     const response = await fetch("/api/settings/test", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(candidate),
+      body: JSON.stringify(projectBody(candidate)),
     });
     const data = await response.json();
     if (token !== state.presetToken) return;
@@ -191,7 +219,7 @@ async function testConnection() {
     const response = await fetch("/api/settings/test", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(formValues()),
+      body: JSON.stringify(projectBody(formValues())),
     });
     const data = await response.json();
     const result = $("testResult");
@@ -218,19 +246,28 @@ async function testConnection() {
 /* ---------------------------------------------------------------- persistence */
 async function saveSettings() {
   const button = $("saveButton");
+  const topButton = $("saveTop");
   button.disabled = true;
   button.textContent = "保存中…";
+  if (topButton) {
+    topButton.disabled = true;
+    topButton.textContent = "保存中…";
+  }
   try {
     const response = await fetch("/api/settings", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(formValues()),
+      body: JSON.stringify(projectBody(formValues())),
     });
     const data = await response.json();
     if (!response.ok) {
       toast(data.error || "保存失败", "bad");
       button.disabled = false;
       button.textContent = "保存设置";
+      if (topButton) {
+        topButton.disabled = false;
+        topButton.textContent = "保存设置";
+      }
       return;
     }
     state.data = data;
@@ -244,13 +281,18 @@ async function saveSettings() {
     toast(`保存失败：${error.message}`, "bad");
   } finally {
     button.textContent = "保存设置";
+    if (topButton) topButton.textContent = "保存设置";
   }
 }
 
 async function restoreSettings() {
   if (!confirm("用上一版配置替换当前设置？当前配置会自动留作新的备份。")) return;
   try {
-    const response = await fetch("/api/settings/restore", { method: "POST" });
+    const response = await fetch("/api/settings/restore", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(projectBody()),
+    });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "恢复失败");
     state.data = data;
@@ -268,7 +310,11 @@ async function restoreSettings() {
 async function resetSettings() {
   if (!confirm("清除本页保存的设置，回退到 .env 的配置？此操作不会删除 .env 文件。")) return;
   try {
-    const response = await fetch("/api/settings/reset", { method: "POST" });
+    const response = await fetch("/api/settings/reset", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(projectBody()),
+    });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "恢复失败");
     fillForm(data);
@@ -324,6 +370,9 @@ function fillForm(data) {
   $("maxSteps").value = data.max_steps;
   $("maxTokens").value = data.max_tokens ?? "";
   $("timeout").value = data.timeout;
+  $("contextTokens").value = data.context_tokens ?? 12000;
+  $("includeUsage").checked = Boolean(data.include_usage);
+  $("sendReasoningEffort").checked = Boolean(data.send_reasoning_effort);
   const isMock = data.provider === "mock" || data.provider === "offline";
   $("baseUrl").disabled = isMock;
   $("model").disabled = isMock;
@@ -347,19 +396,19 @@ function setTheme(choice, persist = true) {
   });
 }
 
-function setAutoRefresh(on, persist = true) {
+function setBenchDefault(open, persist = true) {
   if (persist) {
-    try { localStorage.setItem("zgent-autorefresh", on ? "on" : "off"); } catch (error) { /* ignore */ }
+    try { localStorage.setItem("zgent.bench", open ? "open" : "closed"); } catch (error) { /* ignore */ }
   }
-  document.querySelectorAll("[data-auto]").forEach((button) => {
-    button.setAttribute("aria-pressed", String((button.dataset.auto === "on") === on));
+  document.querySelectorAll("[data-bench-choice]").forEach((button) => {
+    button.setAttribute("aria-pressed", String((button.dataset.benchChoice === "open") === open));
   });
 }
 
 function bindPreferences() {
   const override = new URLSearchParams(location.search).get("theme");
   let stored;
-  try { stored = localStorage.getItem("zgent-theme") || "light"; } catch (error) { stored = "light"; }
+  try { stored = localStorage.getItem("zgent-theme") || "system"; } catch (error) { stored = "system"; }
   const choice = override === "dark" || override === "light" ? override : stored;
   setTheme(["light", "dark", "system"].includes(choice) ? choice : "system", false);
   document.querySelectorAll("[data-theme-choice]").forEach((button) => {
@@ -369,11 +418,11 @@ function bindPreferences() {
     setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
   });
 
-  let auto;
-  try { auto = localStorage.getItem("zgent-autorefresh") !== "off"; } catch (error) { auto = false; }
-  setAutoRefresh(auto, false);
-  document.querySelectorAll("[data-auto]").forEach((button) => {
-    button.addEventListener("click", () => setAutoRefresh(button.dataset.auto === "on"));
+  let bench;
+  try { bench = localStorage.getItem("zgent.bench") !== "closed"; } catch (error) { bench = true; }
+  setBenchDefault(bench, false);
+  document.querySelectorAll("[data-bench-choice]").forEach((button) => {
+    button.addEventListener("click", () => setBenchDefault(button.dataset.benchChoice === "open"));
   });
 }
 
@@ -394,6 +443,7 @@ async function boot() {
   bindDirty();
   $("testButton").addEventListener("click", testConnection);
   $("saveButton").addEventListener("click", saveSettings);
+  $("saveTop")?.addEventListener("click", saveSettings);
   $("resetButton").addEventListener("click", resetSettings);
   $("restoreButton").addEventListener("click", restoreSettings);
   $("exportButton").addEventListener("click", exportSettings);
@@ -418,12 +468,13 @@ async function boot() {
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
     let choice;
     try { choice = localStorage.getItem("zgent-theme") || "system"; } catch (error) { choice = "system"; }
+
     if (choice === "system") setTheme("system", false);
   });
   trackSection();
 
   try {
-    const response = await fetch("/api/settings");
+    const response = await fetch(projectUrl("/api/settings"));
     if (!response.ok) throw new Error("无法读取配置");
     const data = await response.json();
     state.data = data;
@@ -432,6 +483,11 @@ async function boot() {
     fillForm(data);
     state.base = comparable(formValues());
     markDirty();
+    const projectLabel = $("projectLabel");
+    if (projectLabel) {
+      projectLabel.textContent = data.workspace ? `项目 ${data.workspace}` : "当前项目";
+      projectLabel.title = data.workspace || "";
+    }
     const wanted = new URLSearchParams(location.search).get("preset");
     if (wanted && state.presets.some((item) => item.id === wanted)) {
       const preset = state.presets.find((item) => item.id === wanted);

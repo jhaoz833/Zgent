@@ -17,6 +17,7 @@ class Chunk:
     text: str = ""
     tool_calls: list[ToolCall] = field(default_factory=list)
     finish_reason: str | None = None
+    usage: dict[str, int] | None = None
 
 
 class Provider(Protocol):

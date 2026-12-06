@@ -4,21 +4,62 @@ build-backend = "hatchling.build"
 
 [project]
 name = "zgent"
-version = "0.1.0"
-description = "Minimal agent harness for Gen-Z exploration, learning and play"
+version = "0.4.0"
+description = "General-purpose agent harness: task contract, tool gateway, isolated workspace, verification"
+readme = "README.md"
 requires-python = ">=3.11"
 dependencies = ["httpx>=0.27"]
-license = { text = "MIT" }
+license = { file = "LICENSE" }
+keywords = ["agent", "harness", "llm", "tool-calling", "verification"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Environment :: Web Environment",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Software Development :: Libraries :: Application Frameworks",
+]
+
+[project.optional-dependencies]
+desktop = ["pywebview>=5.0"]
+build = ["pywebview>=5.0", "pyinstaller>=6.0"]
 
 [project.scripts]
 zgent = "zgent.cli:main"
 zgent-web = "zgent.server:main"
+zgent-desktop = "zgent.desktop:main"
 zgent-task = "zgent.tasks.cli:main"
 zgent-code = "zgent.tasks.code_cli:main"
 zgent-eval = "zgent.eval.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["zgent"]
+
+# 能力包放在仓库根目录，不在包内；显式收进 wheel，pip 安装后才有 skills/。
+[tool.hatch.build.targets.wheel.force-include]
+"skills" = "zgent/_bundled/skills"
+
+[tool.hatch.build.targets.sdist]
+include = [
+  "/zgent",
+  "/skills",
+  "/tests",
+  "/docs",
+  "/README.md",
+  "/LICENSE",
+  "/CHANGELOG.md",
+  "/Zgent.spec",
+  "/build_windows.py",
+  "/build-windows.bat",
+  "/start-windows.bat",
+  "/start-mac-linux.sh",
+  "/使用说明.txt",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

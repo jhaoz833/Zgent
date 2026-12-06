@@ -51,6 +51,15 @@ def _on_event(event: dict) -> None:
         print(f"      完成 {data.get('duration', 0)}s · 来源 {data.get('sources', 0)} 个{extra}")
     elif kind == "step_failed":
         print(f"      失败：{data.get('error', '')}")
+    elif kind == "verification_passed":
+        print(f"  · 验收通过（第 {data.get('attempt', 0) + 1} 轮）")
+    elif kind == "verification_failed":
+        print(f"  ! 验收未通过（第 {data.get('attempt', 0) + 1} 轮）")
+        for check in data.get("checks", []):
+            if not check.get("passed"):
+                print(f"    - {check.get('name')}: {check.get('detail', '')}")
+    elif kind == "repair_started":
+        print(f"  · 开始修复 {data.get('attempt')}/{data.get('max_repairs')}")
 
 
 def _print_result(task: Task, store: TaskStore) -> None:
@@ -110,6 +119,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--min-sources", type=int, default=3, help="至少引用的来源数")
     parser.add_argument("--max-steps", type=int, default=8, help="最大执行步数")
     parser.add_argument("--max-seconds", type=float, default=900.0, help="最大执行时长")
+    parser.add_argument("--max-repairs", type=int, default=1, help="验收失败后的最大修复次数")
     args = parser.parse_args(argv)
 
     config = Config.from_env()
@@ -162,6 +172,7 @@ def main(argv: list[str] | None = None) -> int:
             min_sources=args.min_sources,
             max_steps=args.max_steps,
             max_seconds=args.max_seconds,
+            max_repairs=args.max_repairs,
         )
         task = store.create(spec)
 

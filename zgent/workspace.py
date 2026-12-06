@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import difflib
 import hashlib
 import os
 import re
@@ -118,6 +119,10 @@ class Workspace:
             raise PermissionError(f"路径越界，拒绝访问：{relative}")
         return target
 
+    def resolve(self, relative: str) -> Path:
+        """公开的路径守卫入口：返回工作区内的绝对路径，越界直接抛 PermissionError。"""
+        return self._safe(relative)
+
     def relative(self, path: Path) -> str:
         return path.relative_to(self.root).as_posix()
 
@@ -171,6 +176,40 @@ class Workspace:
         with target.open("w", encoding="utf-8", newline="") as handle:
             handle.write(content)
         return self.relative(target)
+
+    def edit_file(self, path: str, old: str, new: str) -> tuple[str, str]:
+        """按原文精确替换：old 必须唯一命中，返回 (相对路径, 简短 diff)。
+
+        整文件覆盖容易误伤，通用任务优先走这里；唯一性校验放在写入之前。
+        """
+        target = self._safe(path)
+        if not target.is_file():
+            raise FileNotFoundError(f"文件不存在：{path}")
+        if target.is_symlink():
+            raise PermissionError(f"目标是符号链接，拒绝写入：{path}")
+        text = target.read_text(encoding="utf-8")
+        occurrences = text.count(old)
+        if occurrences == 0:
+            raise ValueError("找不到要替换的原文：请先 read_file 确认内容与缩进")
+        if occurrences > 1:
+            raise ValueError(f"原文出现 {occurrences} 次，不唯一：请扩大上下文使其唯一")
+        updated = text.replace(old, new, 1)
+        if updated == text:
+            raise ValueError("替换后内容没有变化")
+        relative = self.write_file(path, updated)
+        diff = "\n".join(
+            list(
+                difflib.unified_diff(
+                    text.splitlines(),
+                    updated.splitlines(),
+                    fromfile=f"a/{relative}",
+                    tofile=f"b/{relative}",
+                    lineterm="",
+                    n=2,
+                )
+            )[:24]
+        )
+        return relative, diff
 
     def digests(self) -> dict[str, str]:
         """返回 {相对路径: 内容 sha256}，用于写入范围校验。"""

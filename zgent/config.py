@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -16,7 +17,24 @@ _SETTING_KEYS = (
     "max_steps",
     "max_tokens",
     "timeout",
+    "context_tokens",
+    "include_usage",
+    "send_reasoning_effort",
 )
+
+
+def default_app_dir() -> Path:
+    """应用级状态根：项目注册表等放这里，不随项目切换而移动。
+
+    桌面版与 Web 版共用同一份注册表，所以从桌面加过的项目在浏览器里也看得见。
+    """
+    if os.name == "nt":
+        base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
+    else:
+        base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+    return base / "Zgent"
 
 # 常见的 OpenAI 兼容服务。Web 设置页直接渲染这些卡片，CLI 也可用它们做检查。
 PROVIDER_PRESETS: list[dict[str, str]] = [
@@ -121,8 +139,16 @@ def _load_dotenv(path: Path) -> None:
 def _coerce(key: str, value: Any) -> Any:
     if key in {"temperature", "timeout"}:
         return float(value)
-    if key in {"max_steps", "max_tokens"}:
+    if key in {"max_steps", "max_tokens", "context_tokens"}:
         return int(value) if value is not None else None
+    if key == "include_usage":
+        if isinstance(value, bool):
+            return value
+        return str(value).strip().lower() in {"1", "true", "yes", "on"}
+    if key == "send_reasoning_effort":
+        if isinstance(value, bool):
+            return value
+        return str(value).strip().lower() in {"1", "true", "yes", "on"}
     return str(value)
 
 
@@ -145,11 +171,22 @@ class Config:
     max_steps: int = 12
     max_tokens: int | None = None
     timeout: float = 300.0
+    # 一次请求允许占用的上下文预算；超出后运行时自动压缩历史。
+    context_tokens: int = 12000
+    # 是否向模型服务显式请求 usage（部分本地服务不认这个参数，会直接 400）。
+    include_usage: bool = False
+    # 是否把推理档位透传给模型服务（reasoning_effort）。很多 OpenAI 兼容
+    # 服务不认这个参数，所以默认关着，档位只影响 harness 侧的执行预算。
+    send_reasoning_effort: bool = False
+    # 当前项目目录：会话、记忆、配置、Agent 沙箱都挂在它下面。
     workspace: Path = field(default_factory=Path.cwd)
+    # 应用级状态根：项目注册表放在这里，不随项目切换而移动。
+    app_dir: Path | None = None
 
     @classmethod
-    def from_env(cls, workspace: Path | None = None) -> "Config":
+    def from_env(cls, workspace: Path | None = None, app_dir: Path | None = None) -> "Config":
         ws = (workspace or Path.cwd()).resolve()
+        app = Path(app_dir).resolve() if app_dir else (ws / ".zgent").resolve()
         _load_dotenv(ws / ".env")
         env = os.environ
         config = cls(
@@ -159,9 +196,15 @@ class Config:
             provider=env.get("ZGENT_PROVIDER", "openai"),
             temperature=float(env.get("ZGENT_TEMPERATURE", "0.7")),
             max_steps=int(env.get("ZGENT_MAX_STEPS", "12")),
+            context_tokens=int(env.get("ZGENT_CONTEXT_TOKENS", "12000")),
+            include_usage=str(env.get("ZGENT_INCLUDE_USAGE", "0")).strip().lower()
+            in {"1", "true", "yes", "on"},
+            send_reasoning_effort=str(
+                env.get("ZGENT_SEND_REASONING_EFFORT", env.get("ZGENT_REASONING_EFFORT", "0"))
+            ).strip().lower() in {"1", "true", "yes", "on"},
             workspace=ws,
-        )
-        # 设置页写入的 .zgent/settings.json 优先级高于 .env 与环境变量。
+            app_dir=app,
+        )        # 设置页写入的 .zgent/settings.json 优先级高于 .env 与环境变量。
         data = cls.read_settings(ws)
         for key in _SETTING_KEYS:
             if key in data and data[key] is not None:
@@ -171,8 +214,34 @@ class Config:
                     continue
         return config
 
+    def for_project(self, project_dir: Path) -> "Config":
+        """派生一个指向别的项目的配置。
+
+        项目级状态（会话 / 记忆 / 配置 / 沙箱）都落在项目目录自己的 .zgent/ 下，
+        应用级根（项目注册表）保持不变。
+
+        目标项目还没有自己的 settings.json 时，沿用当前这套模型配置——
+        这样新加一个项目不用把密钥重填一遍。
+        """
+        derived = Config.from_env(Path(project_dir), self.app_dir or self.app_state_dir)
+        if derived.settings_path.exists():
+            return derived
+        derived.provider = self.provider
+        derived.base_url = self.base_url
+        derived.model = self.model
+        derived.api_key = self.api_key
+        derived.temperature = self.temperature
+        derived.max_steps = self.max_steps
+        derived.max_tokens = self.max_tokens
+        derived.timeout = self.timeout
+        derived.context_tokens = self.context_tokens
+        derived.include_usage = self.include_usage
+        derived.send_reasoning_effort = self.send_reasoning_effort
+        return derived
+
     @staticmethod
     def read_settings(workspace: Path | None = None) -> dict[str, Any]:
+        """读项目级配置（<项目目录>/.zgent/settings.json）。"""
         path = (workspace or Path.cwd()).resolve() / SETTINGS_REL
         if not path.exists():
             return {}
@@ -186,7 +255,7 @@ class Config:
         return {key: getattr(self, key) for key in _SETTING_KEYS}
 
     def save_settings(self) -> Path:
-        path = self.workspace / SETTINGS_REL
+        path = self.state_dir / "settings.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(
             json.dumps(self.to_settings(), ensure_ascii=False, indent=2) + "\n",
@@ -196,7 +265,7 @@ class Config:
 
     @property
     def settings_path(self) -> Path:
-        return self.workspace / SETTINGS_REL
+        return self.state_dir / "settings.json"
 
     @property
     def settings_source(self) -> str:
@@ -204,7 +273,13 @@ class Config:
 
     @property
     def state_dir(self) -> Path:
+        """项目级状态根：会话、记忆、配置、Agent 沙箱都在这里。"""
         return self.workspace / ".zgent"
+
+    @property
+    def app_state_dir(self) -> Path:
+        """应用级状态根：项目注册表等，不随项目切换而移动。"""
+        return self.app_dir or self.state_dir
 
     @property
     def sessions_dir(self) -> Path:
@@ -212,4 +287,16 @@ class Config:
 
     @property
     def skills_dir(self) -> Path:
-        return self.workspace / "skills"
+        """能力包目录：工作区优先，找不到就退回随包发布的那份。
+
+        源码运行时工作区根目录就有 skills/；pip 安装后工作区里没有，
+        这时用打包进 wheel 的 zgent/_bundled/skills 兜底。
+        """
+        local = self.workspace / "skills"
+        if local.is_dir():
+            return local
+        bundled = Path(__file__).resolve().parent / "_bundled" / "skills"
+        if bundled.is_dir():
+            return bundled
+        repo = Path(__file__).resolve().parent.parent / "skills"
+        return repo if repo.is_dir() else local

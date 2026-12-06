@@ -140,6 +140,7 @@ class CodeTemplate:
         write_files: bool = False,
         session_id: str = "",
         extra_constraints: list[str] | None = None,
+        max_repairs: int = 1,
     ) -> TaskSpec:
         constraints = [
             "只读阶段：禁止修改仓库",
@@ -171,6 +172,7 @@ class CodeTemplate:
             acceptance=acceptance,
             max_steps=max_reads,
             max_seconds=max_seconds,
+            max_repairs=max_repairs,
             min_files=min_files,
             write_files=write_files,
             session_id=session_id,

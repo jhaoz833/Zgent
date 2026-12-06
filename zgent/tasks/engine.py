@@ -150,12 +150,32 @@ class TaskEngine:
                 return task
 
             report = await self._write(task)
-            task.acceptance = self.template.check(task, report)
-
-            if not all(item["passed"] for item in task.acceptance):
-                self._emit(task, "verification_failed", checks=task.acceptance)
-                report = await self._repair(task, report)
+            task.status = TaskStatus.VERIFYING
+            max_repairs = max(0, task.spec.max_repairs)
+            for attempt in range(max_repairs + 1):
                 task.acceptance = self.template.check(task, report)
+                task.verification_history.append(
+                    {
+                        "stage": "initial" if attempt == 0 else f"repair_{attempt}",
+                        "checks": task.acceptance,
+                        "ts": time.time(),
+                    }
+                )
+                self.store.save(task)
+                passed = all(item["passed"] for item in task.acceptance)
+                self._emit(
+                    task,
+                    "verification_passed" if passed else "verification_failed",
+                    attempt=attempt,
+                    checks=task.acceptance,
+                )
+                if passed or attempt >= max_repairs:
+                    break
+                task.status = TaskStatus.REPAIRING
+                self.store.save(task)
+                self._emit(task, "repair_started", attempt=attempt + 1, max_repairs=max_repairs)
+                report = await self._repair(task, report)
+                self._emit(task, "repair_finished", attempt=attempt + 1)
 
             if not all(item["passed"] for item in task.acceptance):
                 task.status = TaskStatus.FAILED
@@ -280,6 +300,16 @@ class TaskEngine:
         else:
             step.result = await self._ask(WORKER_SYSTEM, build_worker_input(task, step))
 
+        task.evidence.append(
+            {
+                "step_id": step.id,
+                "kind": step.kind,
+                "source": step.tool or "model",
+                "text": step.result[:4000],
+                "expected": step.expected,
+                "ts": time.time(),
+            }
+        )
         step.status = StepStatus.SUCCEEDED
         step.finished_at = time.time()
         self.store.save(task)

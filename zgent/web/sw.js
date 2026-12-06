@@ -1,13 +1,17 @@
 /* Zgent app shell cache. API 请求一律不缓存，避免配置与会话读到旧数据。 */
-const CACHE = "zgent-shell-v4";
+const CACHE = "zgent-shell-v10";
 const SHELL = [
-  "/", "/theme.css",
-  "/eval", "/dashboard.css", "/dashboard.js",
-  "/dashboard.css?v=3", "/dashboard.js?v=3",
-  "/kernel", "/kernel.css",
+  "/", "/theme.css", "/app.css", "/app-nav.css", "/workbench.css",
   "/settings", "/settings.css", "/settings.js",
   "/icon.svg", "/icon-192.png", "/icon-512.png", "/manifest.webmanifest",
 ];
+
+/* 页面与 css/js 走"网络优先"：服务就在本机，回源很快，
+   这样改完前端刷新就能看到，不会被上一版的缓存挡住。
+   图片这类基本不变的资源仍然缓存优先。 */
+function isShellAsset(pathname) {
+  return pathname === "/" || /\.(css|js|html)$/.test(pathname);
+}
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -25,7 +29,7 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith("/api/") || event.request.method !== "GET") return;
 
-  if (event.request.mode === "navigate") {
+  if (event.request.mode === "navigate" || isShellAsset(url.pathname)) {
     event.respondWith(
       fetch(event.request).then((response) => {
         const copy = response.clone();

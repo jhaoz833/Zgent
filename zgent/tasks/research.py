@@ -32,6 +32,7 @@ class ResearchTemplate:
         min_sources: int = 3,
         max_steps: int = 8,
         max_seconds: float = 900.0,
+        max_repairs: int = 1,
     ) -> TaskSpec:
         return TaskSpec(
             goal=goal,
@@ -50,6 +51,7 @@ class ResearchTemplate:
             ],
             max_steps=max_steps,
             max_seconds=max_seconds,
+            max_repairs=max_repairs,
             min_sources=min_sources,
         )
 

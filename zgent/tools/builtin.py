@@ -5,10 +5,17 @@ import operator
 import re
 from datetime import datetime
 from html import unescape
+from pathlib import Path
 
 import httpx
 
+from ..workspace import Workspace
 from .base import ToolRegistry
+from .fs import register_fs_tools
+from .project import register_project_tools
+from .search import register_search
+from .shell import register_shell_tools
+from .todo import TodoList, register_todo_tools
 
 _BIN_OPS = {
     ast.Add: operator.add,
@@ -44,8 +51,16 @@ def _html_to_text(html: str) -> str:
     return "\n".join(line for line in lines if line)
 
 
-def build_tools() -> ToolRegistry:
-    """内置工具保持最少：一个算、一个看时间、一个读网页。其余能力走插件。"""
+def build_tools(
+    workspace: Path | None = None,
+    todos: TodoList | None = None,
+    project_dir: Path | None = None,
+) -> ToolRegistry:
+    """通用任务工具集：计算、时间、联网检索、网页抓取、工作区文件、命令执行、任务清单。
+
+    workspace 为 None 时不注册文件与命令工具，CLI 单测与离线场景保持最小工具面。
+    project_dir 给出时额外注册三个只读项目工具——项目源码可读，产出物仍写沙箱。
+    """
 
     registry = ToolRegistry()
 
@@ -63,8 +78,20 @@ def build_tools() -> ToolRegistry:
         if not url.startswith(("http://", "https://")):
             return "错误：url 必须以 http:// 或 https:// 开头"
         async with httpx.AsyncClient(follow_redirects=True, timeout=20.0) as client:
-            response = await client.get(url, headers={"User-Agent": "Zgent/0.1"})
+            response = await client.get(url, headers={"User-Agent": f"Zgent/{__version__}"})
             response.raise_for_status()
         return _html_to_text(response.text)[:max_chars]
+
+    register_search(registry)
+    register_todo_tools(registry, todos or TodoList())
+
+    if project_dir is not None:
+        register_project_tools(registry, Path(project_dir))
+
+    if workspace is not None:
+        root = Path(workspace)
+        root.mkdir(parents=True, exist_ok=True)
+        register_fs_tools(registry, Workspace(root))
+        register_shell_tools(registry, root)
 
     return registry
