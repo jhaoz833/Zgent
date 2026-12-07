@@ -13,28 +13,44 @@
 <link rel="stylesheet" href="/workbench.css">
 </head>
 <body>
-<div class="app">
-  <aside class="rail">
-    <div class="rail-brand">
-      <div class="mark" aria-hidden="true">Z</div>
-      <div class="brand-text">
-        <div class="brand-name">Zgent</div>
-        <div class="brand-sub">Agent Workbench</div>
-      </div>
-      <span class="rail-live" title="本地运行，数据不出本机"><i class="dot"></i>本地</span>
-    </div>
+<div class="app" id="app" data-bench="closed" data-empty="true">
 
-    <div class="rail-actions">
-      <button class="btn primary rail-new" id="newTask" type="button" title="在当前项目下开一个新任务">
-        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.4v9.2M3.4 8h9.2"></path></svg>
-        新建任务
+  <aside class="rail" id="rail">
+    <div class="rail-top">
+      <a class="rail-logo" href="/" title="Zgent">
+        <span class="mark" aria-hidden="true">Z</span>
+      </a>
+      <button class="rail-icon" id="railCollapse" type="button" title="收起 / 展开侧栏" aria-label="收起或展开侧栏">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2"></rect><path d="M6.2 3v10"></path></svg>
       </button>
-      <button class="btn ghost rail-cloud" id="remoteTask" type="button" title="云端任务：尚未开放" aria-label="云端任务" disabled>
-        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.7 12.3a2.7 2.7 0 0 1 .3-5.4 3.5 3.5 0 0 1 6.6-1 2.8 2.8 0 0 1 .3 6.4z"></path></svg>
+      <button class="rail-icon" id="railSearch" type="button" title="搜索任务（Ctrl+K）" aria-label="搜索任务">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7.2" cy="7.2" r="4.4"></circle><path d="M10.6 10.6 13.4 13.4"></path></svg>
       </button>
     </div>
 
-    <div class="rail-block rail-projects">
+    <nav class="rail-nav" aria-label="主导航">
+      <button class="nav-item" id="newTask" type="button" title="在当前项目下开一个新任务（Alt+N）">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.6"></circle><path d="M8 5.4v5.2M5.4 8h5.2"></path></svg>
+        <span class="nav-text">新建任务</span>
+        <kbd class="nav-kbd">Alt N</kbd>
+      </button>
+      <button class="nav-item" id="skillNav" type="button" title="选择能力包">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8 9.9 5.6 14 6.2l-3 3 .7 4.2L8 11.5l-3.7 1.9L5 9.2l-3-3 4.1-.6z"></path></svg>
+        <span class="nav-text">技能</span>
+        <span class="nav-meta" id="skillNavMeta">自动</span>
+      </button>
+      <button class="nav-item" id="benchNav" type="button" title="计划 / 工具 / 文件 / 验收 / 轨迹">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.2" y="2.6" width="11.6" height="10.8" rx="2"></rect><path d="M10 2.6v10.8"></path></svg>
+        <span class="nav-text">工作台</span>
+        <span class="nav-meta" id="benchNavMeta" hidden></span>
+      </button>
+      <button class="nav-item" id="settingsNav" type="button" title="模型与运行参数">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.1"></circle><path d="M8 1.8v1.8M8 12.4v1.8M1.8 8h1.8M12.4 8h1.8M3.6 3.6l1.3 1.3M11.1 11.1l1.3 1.3M3.6 12.4l1.3-1.3M11.1 4.9l1.3-1.3"></path></svg>
+        <span class="nav-text">设置</span>
+      </button>
+    </nav>
+
+    <div class="rail-section rail-projects">
       <div class="rail-head">
         <div class="rail-label">项目</div>
         <button class="rail-mini" id="projectAdd" type="button" title="添加项目目录" aria-label="添加项目目录">
@@ -43,7 +59,15 @@
       </div>
       <div class="project-list" id="projectList"></div>
       <div class="project-add" id="projectAddPanel" hidden>
-        <input class="project-input" id="projectPath" type="text" placeholder="项目目录，如 D:\SL\Zgent" spellcheck="false" aria-label="项目目录">
+        <div class="seg" id="projectAddMode" role="group" aria-label="项目添加方式">
+          <button type="button" data-add-mode="create" aria-pressed="true">新建目录</button>
+          <button type="button" data-add-mode="attach" aria-pressed="false">已有目录</button>
+        </div>
+        <div id="projectCreateFields">
+          <input class="project-input" id="projectParent" type="text" placeholder="父目录，如 D:\Projects" spellcheck="false" aria-label="父目录">
+          <input class="project-input" id="projectName" type="text" placeholder="项目名称" spellcheck="false" aria-label="项目名称">
+        </div>
+        <input class="project-input" id="projectPath" type="text" placeholder="项目目录，如 D:\SL\Zgent" spellcheck="false" aria-label="项目目录" hidden>
         <div class="project-add-row">
           <button class="btn primary" id="projectAddOk" type="button">添加</button>
           <button class="btn ghost" id="projectAddCancel" type="button">取消</button>
@@ -51,7 +75,7 @@
       </div>
     </div>
 
-    <div class="rail-block rail-history" id="historyPanel">
+    <div class="rail-section rail-history" id="historyPanel">
       <div class="rail-head">
         <div class="rail-label">最近任务</div>
         <button class="rail-mini" id="historyRefresh" type="button" title="刷新任务列表" aria-label="刷新任务列表"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.5-3.6"></path><path d="M13.2 2.4v3.1h-3.1"></path></svg></button>
@@ -67,8 +91,15 @@
           <span class="user-name">本地用户</span>
           <span class="user-sub" id="userSub">本机运行 · 无需登录</span>
         </span>
-        <svg class="user-caret" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 3.6 10.6 8l-4.4 4.4"></path></svg>
       </button>
+      <div class="rail-foot-actions">
+        <button class="round-btn" id="exportSession" type="button" title="导出当前会话为 Markdown" aria-label="导出当前会话">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.6v7.2M5.2 7.2 8 10l2.8-2.8M3 12.8h10"></path></svg>
+        </button>
+        <button class="round-btn" id="themeToggle" type="button" aria-label="切换浅色 / 深色主题" title="切换浅色 / 深色主题">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.3"></circle><path d="M8 2.7v10.6"></path></svg>
+        </button>
+      </div>
       <div class="rail-path" id="workspaceLabel" title="当前工作区"></div>
     </div>
   </aside>
@@ -76,34 +107,67 @@
   <main class="stage">
     <header class="stage-head">
       <div class="stage-title">
-        <span class="stage-dot" aria-hidden="true"></span>
-        <span id="viewTitle">对话</span>
+        <span class="stage-dot" id="stageDot" aria-hidden="true"></span>
+        <span class="stage-name" id="viewTitle">新任务</span>
         <span class="chip project-chip" id="projectChip" title="当前项目">—</span>
-        <span class="chip" id="activeSkill">无能力包</span>
+        <span class="chip" id="activeSkill">自动技能</span>
         <span class="chip usage-chip" id="usageChip" hidden title="本会话累计 token 用量"></span>
       </div>
       <div class="stage-actions">
-        <button class="btn ghost" id="exportSession" type="button" title="导出当前会话为 Markdown">导出</button>
         <button class="btn ghost icon-toggle history-toggle" id="historyToggle" type="button" aria-label="打开历史对话" title="历史对话"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.2h10M3 8h10M3 11.8h6"></path></svg></button>
+        <button class="btn ghost icon-toggle" id="shortcutsToggle" type="button" aria-label="快捷键" title="快捷键（Ctrl+/）"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.8" y="4" width="12.4" height="8" rx="2"></rect><path d="M4.6 7h.01M7 7h.01M9.4 7h.01M5.2 9.6h5.6"></path></svg></button>
         <button class="btn ghost icon-toggle" id="benchToggle" type="button" aria-label="展开 / 收起工作台面板" title="工作台面板"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.2" y="2.6" width="11.6" height="10.8" rx="2"></rect><path d="M10 2.6v10.8"></path></svg></button>
-        <button class="btn ghost icon-toggle" id="themeToggle" type="button" aria-label="切换浅色 / 深色主题" title="切换浅色 / 深色主题"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.3"></circle><path d="M8 2.7v10.6"></path></svg></button>
       </div>
     </header>
 
     <section class="chat" id="chatView">
       <div class="messages" id="messages" role="log" aria-label="对话记录">
         <div class="thread" id="thread"></div>
+        <button class="scroll-bottom" id="scrollBottom" type="button" hidden aria-label="回到底部" title="回到底部">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v9.4M4.2 8.8 8 12.6l3.8-3.8"></path></svg>
+        </button>
       </div>
+
       <div class="composer-wrap">
+        <div class="hero" id="hero">
+          <div class="hero-mark" aria-hidden="true">
+            <svg viewBox="0 0 48 48"><defs><linearGradient id="zg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6f8cff"/><stop offset="1" stop-color="#3056d3"/></linearGradient></defs><circle cx="24" cy="24" r="22" fill="url(#zg)"></circle><path d="M16 17h16l-11 14h11" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+          </div>
+          <h1 id="heroTitle">今天的目标，就交给我吧</h1>
+          <p id="heroSub">拆计划、调工具、在隔离工作区里动手，交付前逐条验收。</p>
+        </div>
+
+        <div class="dock" id="todoDock" hidden>
+          <button class="dock-main" id="todoDockOpen" type="button" title="打开计划面板">
+            <span class="dock-dot" aria-hidden="true"></span>
+            <span class="dock-text" id="todoDockText">计划</span>
+          </button>
+          <div class="dock-bar"><i id="todoDockFill"></i></div>
+          <button class="dock-close" id="todoDockClose" type="button" aria-label="收起提示" title="收起提示">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"></path></svg>
+          </button>
+        </div>
+
         <form class="composer" id="composer">
           <div class="mode-banner" id="modeBanner" hidden>
             <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.4 6.4 11.4 12.6 4.8"></path></svg>
             计划模式：只读调研与出方案，不会写文件或执行命令。
           </div>
-          <textarea id="input" rows="1" placeholder="描述一个目标，Zgent 会拆解计划、调用工具、执行并验收…" aria-label="输入消息"></textarea>
+
+          <div class="attach-list" id="attachList" hidden></div>
+
+          <textarea id="input" rows="1" placeholder="问任何问题…   / 命令   @ 引用文件" aria-label="输入消息"></textarea>
+
+          <div class="slash-menu" id="slashMenu" hidden></div>
+          <div class="mention-menu" id="mentionMenu" hidden></div>
 
           <div class="composer-bar">
             <div class="composer-tools">
+              <input id="attachInput" type="file" multiple hidden>
+              <button class="tool-btn" id="attachBtn" type="button" title="添加附件（也可以直接拖进来或粘贴）" aria-label="添加附件">
+                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.4v9.2M3.4 8h9.2"></path></svg>
+              </button>
+
               <!-- 能力包 -->
               <div class="picker" id="skillPicker">
                 <button class="picker-trigger" id="skillTrigger" type="button" aria-haspopup="true" aria-expanded="false" title="选择一个能力包">
@@ -114,6 +178,42 @@
                 <div class="picker-menu" id="skillMenu" hidden></div>
               </div>
 
+              <!-- 推理档位 -->
+              <div class="picker" id="effortPicker">
+                <button class="picker-trigger" id="effortTrigger" type="button" aria-haspopup="true" aria-expanded="false" title="推理档位：同时决定执行步数预算">
+                  <svg class="picker-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2 9.6 6h3.9l-3.1 2.4 1.2 3.9L8 10.2 4.4 12.3l1.2-3.9L2.5 6h3.9z"></path></svg>
+                  <span class="picker-label" id="effortLabel">推理 中</span>
+                  <svg class="picker-caret" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 6.2 8 10l3.8-3.8"></path></svg>
+                </button>
+                <div class="picker-menu" id="effortMenu" hidden></div>
+              </div>
+
+              <!-- 权限模式 -->
+              <div class="picker" id="permissionPicker">
+                <button class="picker-trigger" id="permissionTrigger" type="button" aria-haspopup="true" aria-expanded="false" title="权限模式：决定哪些操作需要你点头">
+                  <svg class="picker-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8 13.2 4v4.1c0 3.2-2.1 5.4-5.2 6.3-3.1-.9-5.2-3.1-5.2-6.3V4z"></path></svg>
+                  <span class="picker-label" id="permissionLabel">智能授权</span>
+                  <svg class="picker-caret" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 6.2 8 10l3.8-3.8"></path></svg>
+                </button>
+                <div class="picker-menu" id="permissionMenu" hidden></div>
+              </div>
+
+              <!-- 计划 / 执行 -->
+              <div class="seg run-mode" id="runMode" role="group" aria-label="运行模式">
+                <button type="button" data-mode="plan" aria-pressed="false" title="计划模式：只调研、不动手">计划</button>
+                <button type="button" data-mode="act" aria-pressed="true" title="执行模式：可以写文件、跑命令并验收">执行</button>
+              </div>
+
+              <button class="pill" id="webToggle" type="button" aria-pressed="true" title="联网搜索与网页抓取">
+                <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.6"></circle><path d="M2.4 8h11.2M8 2.4c1.7 1.6 2.5 3.5 2.5 5.6S9.7 12 8 13.6C6.3 12 5.5 10.1 5.5 8S6.3 4 8 2.4z"></path></svg>联网
+              </button>
+
+              <button class="pill" id="acceptToggle" type="button" aria-expanded="false" title="设置验收标准与独立验收">
+                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.4 8.4 6.4 11.4 12.6 4.8"></path></svg>验收标准<span class="pill-count" id="acceptCount" hidden>0</span>
+              </button>
+            </div>
+
+            <div class="composer-right">
               <!-- 模型 -->
               <div class="model-switch" id="modelSwitch">
                 <button class="model-trigger" id="modelTrigger" type="button" aria-haspopup="true" aria-expanded="false" title="切换模型">
@@ -140,48 +240,10 @@
                 </div>
               </div>
 
-              <!-- 推理档位 -->
-              <div class="picker" id="effortPicker">
-                <button class="picker-trigger" id="effortTrigger" type="button" aria-haspopup="true" aria-expanded="false" title="推理档位：同时决定执行步数预算">
-                  <span class="picker-label" id="effortLabel">推理 中</span>
-                  <svg class="picker-caret" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 6.2 8 10l3.8-3.8"></path></svg>
-                </button>
-                <div class="picker-menu" id="effortMenu" hidden></div>
-              </div>
-
-              <!-- 权限模式 -->
-              <div class="picker" id="permissionPicker">
-                <button class="picker-trigger" id="permissionTrigger" type="button" aria-haspopup="true" aria-expanded="false" title="权限模式：决定哪些操作需要你点头">
-                  <svg class="picker-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8 13.2 4v4.1c0 3.2-2.1 5.4-5.2 6.3-3.1-.9-5.2-3.1-5.2-6.3V4z"></path></svg>
-                  <span class="picker-label" id="permissionLabel">智能授权</span>
-                  <svg class="picker-caret" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 6.2 8 10l3.8-3.8"></path></svg>
-                </button>
-                <div class="picker-menu" id="permissionMenu" hidden></div>
-              </div>
-
-              <!-- 计划 / 执行 -->
-              <div class="seg run-mode" id="runMode" role="group" aria-label="运行模式">
-                <button type="button" data-mode="plan" aria-pressed="false" title="计划模式：只调研、不动手">计划</button>
-                <button type="button" data-mode="act" aria-pressed="true" title="执行模式：可以写文件、跑命令并验收">执行</button>
-              </div>
-
-              <button class="pill" id="acceptToggle" type="button" aria-expanded="false" title="设置验收标准与独立验收">
-                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.4 8.4 6.4 11.4 12.6 4.8"></path></svg>验收标准<span class="pill-count" id="acceptCount" hidden>0</span>
+              <button class="send" id="send" type="submit" aria-label="发送">
+                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3.6M4.2 7.2 8 3.4l3.8 3.8"></path></svg>
               </button>
             </div>
-
-            <div class="composer-right">
-              <div class="ctx-meter" id="ctxMeter" title="上下文占用">
-                <span class="ctx-bar"><i id="ctxFill"></i></span>
-                <span class="ctx-text" id="ctxText">0/0</span>
-              </div>
-              <button class="send" id="send" type="submit">发送<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3.6M4.2 7.2 8 3.4l3.8 3.8"></path></svg></button>
-            </div>
-          </div>
-
-          <div class="composer-hint">
-            <span class="hint-text"><kbd>Enter</kbd> 发送 · <kbd>Shift</kbd>+<kbd>Enter</kbd> 换行 · <kbd>Esc</kbd> 停止</span>
-            <span class="ctx-perf" id="ctxPerf" title="首字延迟与输出速度"></span>
           </div>
 
           <div class="accept-panel" id="acceptPanel" hidden>
@@ -193,9 +255,30 @@
             </label>
           </div>
         </form>
+
+        <div class="composer-meta">
+          <div class="meta-left">
+            <button class="ctx-meter" id="ctxMeter" type="button" title="上下文占用">
+              <svg class="ctx-ring" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8"></circle><circle cx="10" cy="10" r="8" id="ctxArc"></circle></svg>
+              <span class="ctx-text" id="ctxText">0/0</span>
+              <span class="ctx-bar"><i id="ctxFill"></i></span>
+            </button>
+            <span class="meta-chip" id="workChip" title="Agent 的工作目录">沙箱</span>
+            <span class="meta-perf" id="ctxPerf" title="首字延迟与输出速度"></span>
+          </div>
+          <div class="meta-right">
+            <span class="meta-hint" id="composerHint"><kbd>Enter</kbd> 发送 · <kbd>Shift</kbd>+<kbd>Enter</kbd> 换行 · <kbd>Esc</kbd> 停止</span>
+          </div>
+        </div>
+
+        <div class="queue" id="queue" hidden>
+          <span class="queue-label">排队中</span>
+          <div class="queue-items" id="queueItems"></div>
+        </div>
+
+        <div class="quick" id="quick" aria-label="快捷任务"></div>
       </div>
     </section>
-
   </main>
 
   <aside class="bench" id="bench" aria-label="工作台面板">
@@ -205,6 +288,7 @@
         <button type="button" role="tab" data-tab="tools" aria-selected="false">工具</button>
         <button type="button" role="tab" data-tab="files" aria-selected="false">文件</button>
         <button type="button" role="tab" data-tab="checks" aria-selected="false">验收</button>
+        <button type="button" role="tab" data-tab="trail" aria-selected="false">轨迹</button>
       </div>
       <button class="bench-close" id="benchClose" type="button" aria-label="收起面板" title="收起面板"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"></path></svg></button>
     </header>
@@ -261,1918 +345,59 @@
           本轮还没有触发验收。在输入框下方设置验收标准，或启用独立验收模型后，这里会列出每一项的判定依据。
         </div>
       </section>
+
+      <section class="bench-pane" data-pane="trail" hidden>
+        <div class="pane-head">
+          <span class="pane-title">本轮轨迹</span>
+          <span class="pane-meta" id="trailMeta">0 条</span>
+        </div>
+        <div class="trail-list" id="trailList"></div>
+        <div class="pane-empty" id="trailEmpty">
+          轨迹记录这一轮发生的每一步：模型输出、工具调用与返回、审批、验收、上下文压缩。发一条消息后这里会逐条出现。
+        </div>
+      </section>
     </div>
   </aside>
 </div>
+
 <div class="history-backdrop" id="historyBackdrop"></div>
+
+<div class="palette" id="palette" hidden>
+  <div class="palette-card" role="dialog" aria-label="命令面板">
+    <input id="paletteInput" type="text" placeholder="搜索任务，或输入命令：/plan /act /web /new" autocomplete="off" aria-label="命令面板">
+    <div class="palette-list" id="paletteList"></div>
+  </div>
+</div>
+
+<div class="modal" id="shortcuts" hidden>
+  <div class="modal-card" role="dialog" aria-label="快捷键">
+    <header class="modal-head">
+      <strong>快捷键</strong>
+      <button class="mm-close" id="shortcutsClose" type="button" aria-label="关闭"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"></path></svg></button>
+    </header>
+    <div class="modal-body">
+      <div class="shortcut"><kbd>Enter</kbd><span>发送</span></div>
+      <div class="shortcut"><kbd>Shift</kbd><kbd>Enter</kbd><span>换行</span></div>
+      <div class="shortcut"><kbd>Esc</kbd><span>停止生成 / 关闭弹层</span></div>
+      <div class="shortcut"><kbd>Ctrl</kbd><kbd>K</kbd><span>命令面板：搜任务、跑命令</span></div>
+      <div class="shortcut"><kbd>Alt</kbd><kbd>N</kbd><span>新建任务</span></div>
+      <div class="shortcut"><kbd>Ctrl</kbd><kbd>B</kbd><span>展开 / 收起工作台</span></div>
+      <div class="shortcut"><kbd>Ctrl</kbd><kbd>/</kbd><span>打开这份速查</span></div>
+      <div class="shortcut"><kbd>/</kbd><span>在输入框开头：斜杠命令</span></div>
+      <div class="shortcut"><kbd>@</kbd><span>引用工作区文件</span></div>
+      <div class="shortcut"><kbd>Enter</kbd><span>有待审批时：批准</span></div>
+      <div class="shortcut"><kbd>Esc</kbd><span>有待审批时：拒绝</span></div>
+    </div>
+  </div>
+</div>
+
 <div class="toast-host" id="toastHost" aria-live="polite"></div>
 
-<script>
-const state = {
-  session: null,
-  project: "",
-  projects: [],
-  skill: "",
-  skillList: [],
-  busy: false,
-  remoteRun: false,
-  controller: null,
-  history: [],
-  tab: "plan",
-  benchOpen: true,
-  todos: null,
-  calls: [],
-  checks: [],
-  catalog: [],
-  files: [],
-  agentRoot: "",
-  usage: null,
-  modes: { efforts: [], permissions: [], run_modes: [], defaults: {} },
-  effort: "medium",
-  permission: "smart",
-  runMode: "act",
-  contextUsed: 0,
-  contextBudget: 12000,
-  perf: { ttft: 0, tps: 0, startedAt: 0 },
-};
-
-const $ = (id) => document.getElementById(id);
-
-/* ------------------------------------------------------- api 与项目寻址 */
-const PROJECT_KEY = "zgent.project";
-
-function sessionKey(projectId) {
-  return `zgent.session.${projectId || "default"}`;
-}
-
-function apiUrl(path, params = {}, projectId = state.project) {
-  const url = new URL(path, location.origin);
-  if (projectId) url.searchParams.set("project", projectId);
-  Object.entries(params).forEach(([key, value]) => {
-    if (value !== undefined && value !== null && value !== "") url.searchParams.set(key, value);
-  });
-  return url.pathname + url.search;
-}
-
-async function apiGet(path, params) {
-  const response = await fetch(apiUrl(path, params));
-  return response.json();
-}
-
-async function apiPost(path, body) {
-  const response = await fetch(path, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ project: state.project, ...(body || {}) }),
-  });
-  let data = {};
-  try { data = await response.json(); } catch (error) { data = {}; }
-  return { response, data };
-}
-
-/* ------------------------------------------------------------------ helpers */
-function escapeHtml(text) {
-  return String(text ?? "").replace(/[&<>"']/g, (ch) => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-  }[ch]));
-}
-
-function scrollDown(force = false) {
-  const box = $("messages");
-  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 140;
-  if (force || nearBottom) box.scrollTop = box.scrollHeight;
-}
-
-/* ------------------------------------------------------------- markdown */
-function inlineMd(text) {
-  const codes = [];
-  let out = String(text).replace(/`([^`\n]+)`/g, (_, code) => {
-    codes.push(code);
-    return `\u0000${codes.length - 1}\u0000`;
-  });
-  out = escapeHtml(out);
-  out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
-    '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
-  out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-  out = out.replace(/(^|[\s（(：:，,。])__([^_]+)__(?=$|[\s）)，,。；;：:！!？?])/g, "$1<strong>$2</strong>");
-  out = out.replace(/(^|[\s（(：:，,。])\*([^*\n]+)\*(?=$|[\s）)，,。；;：:！!？?])/g, "$1<em>$2</em>");
-  out = out.replace(/~~([^~]+)~~/g, "<del>$1</del>");
-  out = out.replace(/\u0000(\d+)\u0000/g, (_, index) => `<code>${escapeHtml(codes[Number(index)])}</code>`);
-  return out;
-}
-
-function codeBlock(body, lang) {
-  return `<div class="code-block">
-    <div class="code-head"><span>${escapeHtml(lang || "text")}</span>
-      <button type="button" data-copy-code>复制</button></div>
-    <pre><code>${escapeHtml(body)}</code></pre>
-  </div>`;
-}
-
-function splitRow(line) {
-  let text = line.trim();
-  if (text.startsWith("|")) text = text.slice(1);
-  if (text.endsWith("|")) text = text.slice(0, -1);
-  return text.split("|").map((cell) => cell.trim());
-}
-
-function isTableSep(line) {
-  return /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(line || "");
-}
-
-function renderMarkdown(source) {
-  const lines = String(source ?? "").replace(/\r\n?/g, "\n").split("\n");
-  const html = [];
-  let i = 0;
-
-  const startsBlock = (line, index) =>
-    /^\s*```/.test(line) ||
-    /^\s*(#{1,6})\s+/.test(line) ||
-    /^\s*>\s?/.test(line) ||
-    /^\s*[-*+]\s+/.test(line) ||
-    /^\s*\d+[.)]\s+/.test(line) ||
-    /^\s*([-*_])\1{2,}\s*$/.test(line) ||
-    (line.includes("|") && isTableSep(lines[index + 1]));
-
-  while (i < lines.length) {
-    const line = lines[i];
-
-    const fence = line.match(/^\s*```(.*)$/);
-    if (fence) {
-      const lang = fence[1].trim();
-      const buffer = [];
-      i += 1;
-      while (i < lines.length && !/^\s*```/.test(lines[i])) { buffer.push(lines[i]); i += 1; }
-      i += 1;
-      html.push(codeBlock(buffer.join("\n"), lang));
-      continue;
-    }
-
-    if (!line.trim()) { i += 1; continue; }
-
-    if (/^\s*([-*_])\1{2,}\s*$/.test(line)) { html.push("<hr>"); i += 1; continue; }
-
-    const heading = line.match(/^\s*(#{1,6})\s+(.*)$/);
-    if (heading) {
-      const level = Math.min(heading[1].length, 4);
-      html.push(`<h${level}>${inlineMd(heading[2].trim())}</h${level}>`);
-      i += 1;
-      continue;
-    }
-
-    if (/^\s*>\s?/.test(line)) {
-      const buffer = [];
-      while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
-        buffer.push(lines[i].replace(/^\s*>\s?/, ""));
-        i += 1;
-      }
-      html.push(`<blockquote>${renderMarkdown(buffer.join("\n"))}</blockquote>`);
-      continue;
-    }
-
-    if (line.includes("|") && isTableSep(lines[i + 1])) {
-      const head = splitRow(line);
-      i += 2;
-      const rows = [];
-      while (i < lines.length && lines[i].includes("|") && lines[i].trim()) {
-        rows.push(splitRow(lines[i]));
-        i += 1;
-      }
-      html.push(`<div class="table-scroll"><table><thead><tr>${
-        head.map((cell) => `<th>${inlineMd(cell)}</th>`).join("")
-      }</tr></thead><tbody>${
-        rows.map((row) => `<tr>${row.map((cell) => `<td>${inlineMd(cell)}</td>`).join("")}</tr>`).join("")
-      }</tbody></table></div>`);
-      continue;
-    }
-
-    if (/^\s*[-*+]\s+/.test(line) || /^\s*\d+[.)]\s+/.test(line)) {
-      const ordered = /^\s*\d+[.)]\s+/.test(line);
-      const pattern = ordered ? /^\s*\d+[.)]\s+(.*)$/ : /^\s*[-*+]\s+(.*)$/;
-      const items = [];
-      while (i < lines.length) {
-        const match = lines[i].match(pattern);
-        if (match) { items.push(match[1]); i += 1; continue; }
-        if (items.length && /^\s{2,}\S/.test(lines[i]) && !startsBlock(lines[i], i)) {
-          items[items.length - 1] += " " + lines[i].trim();
-          i += 1;
-          continue;
-        }
-        break;
-      }
-      const tag = ordered ? "ol" : "ul";
-      html.push(`<${tag}>${items.map((item) => `<li>${inlineMd(item)}</li>`).join("")}</${tag}>`);
-      continue;
-    }
-
-    const paragraph = [];
-    while (i < lines.length && lines[i].trim() && !startsBlock(lines[i], i)) {
-      paragraph.push(lines[i]);
-      i += 1;
-    }
-    if (paragraph.length) html.push(`<p>${paragraph.map(inlineMd).join("<br>")}</p>`);
-    else i += 1;
-  }
-
-  return html.join("");
-}
-
-/* ------------------------------------------------------------- rendering */
-function thread() {
-  return $("thread");
-}
-
-function quoteIntoInput(text) {
-  const snippet = String(text || "").trim().split("\n").slice(0, 4).join("\n").slice(0, 400);
-  if (!snippet) return;
-  const quoted = snippet.split("\n").map((line) => `> ${line}`).join("\n");
-  const input = $("input");
-  input.value = input.value ? `${input.value}\n${quoted}\n` : `${quoted}\n`;
-  input.focus();
-  resizeInput();
-}
-
-function fillMessageActions(actions, getText) {
-  const copy = document.createElement("button");
-  copy.type = "button";
-  copy.className = "icon-btn";
-  copy.textContent = "复制";
-  copy.addEventListener("click", async () => {
-    await copyText(getText());
-    copy.textContent = "已复制";
-    setTimeout(() => { copy.textContent = "复制"; }, 1200);
-  });
-  actions.appendChild(copy);
-
-  const quote = document.createElement("button");
-  quote.type = "button";
-  quote.className = "icon-btn";
-  quote.textContent = "引用";
-  quote.addEventListener("click", () => quoteIntoInput(getText()));
-  actions.appendChild(quote);
-}
-
-function addMessage(role, content, options = {}) {
-  const wrap = document.createElement("article");
-  wrap.className = `msg ${role}`;
-
-  if (role === "assistant") {
-    const meta = document.createElement("div");
-    meta.className = "msg-meta";
-    meta.innerHTML = `<span class="who">Zgent</span>`;
-    const actions = document.createElement("div");
-    actions.className = "msg-actions";
-    fillMessageActions(actions, () => wrap.dataset.raw || "");
-    meta.appendChild(actions);
-    wrap.appendChild(meta);
-  }
-
-  const body = document.createElement("div");
-  body.className = "body prose";
-  if (role === "assistant") body.innerHTML = renderMarkdown(content);
-  else body.textContent = content;
-  wrap.appendChild(body);
-
-  wrap.dataset.raw = content;
-  thread().appendChild(wrap);
-  scrollDown(true);
-  return { wrap, body };
-}
-
-async function copyText(text) {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    const area = document.createElement("textarea");
-    area.value = text;
-    area.style.position = "fixed";
-    area.style.opacity = "0";
-    document.body.appendChild(area);
-    area.select();
-    try { document.execCommand("copy"); } catch { /* ignore */ }
-    area.remove();
-    return false;
-  }
-}
-
-function showEmpty() {
-  thread().innerHTML = `
-    <div class="empty">
-      <div class="empty-eyebrow">Zgent · Agent Workbench</div>
-      <h1>把目标交给它，<br>拿回可核验的结果。</h1>
-      <p>描述你想完成的事，Zgent 会拆出计划、调用工具、在隔离工作区里读写文件与执行命令，并在交付前逐条验收。命令执行前会先问你。</p>
-      <div class="empty-badges"><span>计划先行</span><span>工具可审</span><span>命令需批准</span><span>独立验收</span></div>
-      <div class="suggest">
-        <button type="button" data-prompt="帮我调研 2026 年本地运行大模型的主流方案，整理成对比表，写到工作区的 report.md">
-          <span class="s-icon"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.6h5.2l3.2 3.2v7.6H4z"></path><path d="M9.1 2.7v3.1h3.2"></path><path d="M6 9.2h4.2M6 11.4h3"></path></svg></span>
-          <span><span class="s-title">做一份调研报告</span>
-            <span class="s-desc">联网检索、交叉核对、落成文件</span></span>
-          <span class="s-arrow"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h9.6M8.8 4.2 12.6 8l-3.8 3.8"></path></svg></span>
-        </button>
-        <button type="button" data-prompt="在工作区写一个 Python 命令行小工具：读取 CSV，输出每列的缺失率与类型统计，并附一份使用说明和自测脚本">
-          <span class="s-icon"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4.8 2.8 8 6 11.2"></path><path d="M10 4.8 13.2 8 10 11.2"></path></svg></span>
-          <span><span class="s-title">写一个可用的小工具</span>
-            <span class="s-desc">建文件、跑自测、给出运行方式</span></span>
-          <span class="s-arrow"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h9.6M8.8 4.2 12.6 8l-3.8 3.8"></path></svg></span>
-        </button>
-        <button type="button" data-prompt="我想搞懂反向传播，从零开始教我，每一步都给我一个可以自己验证的小例子">
-          <span class="s-icon"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.4 13.4 5.4 8 8.4 2.6 5.4z"></path><path d="M2.6 8.8 8 11.8l5.4-3"></path></svg></span>
-          <span><span class="s-title">从零搞懂一个概念</span>
-            <span class="s-desc">拆小步、随时反问、当场验收</span></span>
-          <span class="s-arrow"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h9.6M8.8 4.2 12.6 8l-3.8 3.8"></path></svg></span>
-        </button>
-      </div>
-    </div>`;
-
-  thread().querySelectorAll("[data-prompt]").forEach((button) => {
-    button.addEventListener("click", () => {
-      const input = $("input");
-      input.value = button.dataset.prompt;
-      input.focus();
-      resizeInput();
-    });
-  });
-}
-
-function skillItems() {
-  return [
-    { value: "", label: "自动技能", hint: "由模型按任务内容自动挑一个能力包" },
-    ...state.skillList.map((skill) => ({
-      value: skill.name,
-      label: skill.name,
-      hint: skill.description || "",
-    })),
-  ];
-}
-
-function renderSkills(skills) {
-  state.skillList = Array.isArray(skills) ? skills : [];
-  renderPicker($("skillMenu"), skillItems(), state.skill, (value) => setSkill(value));
-  updateSkillLabel();
-}
-
-function setSkill(name) {
-  state.skill = name || "";
-  try { localStorage.setItem("zgent.skill", state.skill); } catch { /* ignore */ }
-  const chip = $("activeSkill");
-  chip.textContent = state.skill || "自动技能";
-  chip.className = `chip${state.skill ? " live" : ""}`;
-  updateSkillLabel();
-  renderPicker($("skillMenu"), skillItems(), state.skill, (value) => setSkill(value));
-}
-
-function updateSkillLabel() {
-  const label = $("skillLabel");
-  if (label) label.textContent = state.skill || "自动技能";
-}
-
-/* --------------------------------------------------------------- history */
-
-function formatHistoryTime(seconds) {
-  const date = new Date(Number(seconds || 0) * 1000);
-  if (Number.isNaN(date.getTime())) return "";
-  const now = new Date();
-  const hh = String(date.getHours()).padStart(2, "0");
-  const mm = String(date.getMinutes()).padStart(2, "0");
-  return date.toDateString() === now.toDateString()
-    ? `${hh}:${mm}`
-    : `${date.getMonth() + 1}-${date.getDate()} ${hh}:${mm}`;
-}
-
-function renderHistory() {
-  const box = $("historyList");
-  const query = $("historySearch").value.trim().toLowerCase();
-  const items = state.history.filter((item) =>
-    !query || `${item.title} ${item.preview}`.toLowerCase().includes(query));
-  if (!items.length) {
-    box.innerHTML = `<div class="history-empty">${query
-      ? "没有匹配的对话"
-      : "还没有历史对话。发一条消息后会自动保存。"}</div>`;
-    return;
-  }
-  box.innerHTML = items.map((item) => {
-    const tip = escapeHtml(item.preview || item.title);
-    return `<div class="history-item" data-id="${escapeHtml(item.id)}" data-active="${item.id === state.session}">
-      <button class="history-open" type="button" title="${tip}">
-        <span class="history-title">${escapeHtml(item.title)}</span>
-        <span class="history-meta">${item.message_count} 条 · ${formatHistoryTime(item.updated_at)}</span>
-      </button>
-      <div class="history-ops">
-        <button type="button" data-act="rename" title="重命名" aria-label="重命名"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M11.2 2.8 13.2 4.8 5.6 12.4 2.8 13.2 3.6 10.4z"></path></svg></button>
-        <button type="button" data-act="delete" title="删除" aria-label="删除"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"></path></svg></button>
-      </div>
-    </div>`;
-  }).join("");
-}
-
-async function loadHistory() {
-  try {
-    const data = await apiGet("/api/sessions");
-    state.history = Array.isArray(data.sessions) ? data.sessions : [];
-    renderHistory();
-  } catch (error) {
-    $("historyList").innerHTML = `<div class="history-empty">历史列表读取失败</div>`;
-  }
-}
-
-function rememberSession(id) {
-  state.session = id;
-  try { localStorage.setItem(sessionKey(state.project), id); } catch (error) { /* ignore */ }
-  renderHistory();
-}
-
-function closeHistoryDrawer() {
-  $("historyPanel").dataset.open = "false";
-  $("historyBackdrop").dataset.open = "false";
-}
-
-async function openSession(id) {
-  if (state.busy) { toast("请先停止当前生成", "bad"); return; }
-  if (id === state.session) { closeHistoryDrawer(); return; }
-  try {
-    const response = await fetch(apiUrl(`/api/sessions/${encodeURIComponent(id)}`));
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error || "读取失败");
-    rememberSession(id);
-    thread().innerHTML = "";
-    if (Array.isArray(data.messages) && data.messages.length) {
-      data.messages.forEach((message) => addMessage(message.role, message.content));
-    } else {
-      showEmpty();
-    }
-    resetRunPanels();
-    setTodos(data.todos || null);
-    closeHistoryDrawer();
-    scrollDown(true);
-  } catch (error) {
-    toast("打开会话失败：" + error.message, "bad");
-  }
-}
-
-function startRename(node, id) {
-  const titleNode = node.querySelector(".history-title");
-  if (!titleNode) return;
-  const original = titleNode.textContent;
-  const input = document.createElement("input");
-  input.className = "history-rename";
-  input.value = original;
-  titleNode.replaceWith(input);
-  input.focus();
-  input.select();
-  let done = false;
-  const finish = async (save) => {
-    if (done) return;
-    done = true;
-    const value = input.value.trim();
-    if (save && value && value !== original) {
-      try {
-        const { response } = await apiPost(`/api/sessions/${encodeURIComponent(id)}/title`, { title: value });
-        if (!response.ok) throw new Error("保存失败");
-        await loadHistory();
-      } catch (error) {
-        toast(error.message, "bad");
-        renderHistory();
-      }
-    } else {
-      renderHistory();
-    }
-  };
-  input.addEventListener("keydown", (event) => {
-    if (event.key === "Enter") { event.preventDefault(); finish(true); }
-    if (event.key === "Escape") { event.preventDefault(); finish(false); }
-  });
-  input.addEventListener("blur", () => finish(true));
-}
-
-async function deleteSession(id) {
-  if (state.busy) { toast("请先停止当前生成", "bad"); return; }
-  if (!window.confirm("删除这条对话？此操作不可撤销。")) return;
-  try {
-    const { response, data } = await apiPost(`/api/sessions/${encodeURIComponent(id)}/delete`);
-    if (!response.ok) throw new Error(data.error || "删除失败");
-    if (id === state.session) {
-      const fresh = await apiPost("/api/session");
-      rememberSession(fresh.data.session);
-      thread().innerHTML = "";
-      resetRunPanels();
-      setTodos(null);
-      showEmpty();
-    }
-    await loadHistory();
-    toast("已删除对话", "good");
-  } catch (error) {
-    toast(error.message, "bad");
-  }
-}
-
-/* ------------------------------------------------------------------ tools */
-function addToolChip(container, data, registry) {
-  const chip = document.createElement("div");
-  chip.className = "tool";
-  chip.dataset.open = "false";
-  chip.dataset.state = "running";
-  chip.innerHTML = `
-    <button class="tool-head" type="button" aria-expanded="false">
-      <span class="tool-dot"></span>
-      <span class="tool-name">${escapeHtml(data.name || "tool")}</span>
-      <span class="tool-args">${escapeHtml(data.arguments || "{}")}</span>
-      <span class="tool-time"></span>
-      <svg class="tool-chev" viewBox="0 0 10 10" aria-hidden="true">
-        <path d="M3.4 1.8L7 5l-3.6 3.2" fill="none" stroke="currentColor" stroke-width="1.4"
-          stroke-linecap="round" stroke-linejoin="round"></path>
-      </svg>
-    </button>
-    <div class="tool-body">运行中…</div>`;
-
-  const head = chip.querySelector(".tool-head");
-  head.addEventListener("click", () => {
-    const open = chip.dataset.open === "true";
-    chip.dataset.open = String(!open);
-    head.setAttribute("aria-expanded", String(!open));
-  });
-
-  container.appendChild(chip);
-  registry.set(data.id, { chip, start: performance.now() });
-  logCall(data.id, data.name, data.arguments);
-  scrollDown();
-  return chip;
-}
-
-function finishTool(entry, output) {
-  const { chip, start } = entry;
-  const elapsed = (performance.now() - start) / 1000;
-  const text = output || "(空)";
-  chip.dataset.state = /^error|失败|错误/i.test(text.slice(0, 40)) ? "error" : "done";
-  chip.querySelector(".tool-body").textContent = text;
-  chip.querySelector(".tool-time").textContent = elapsed >= 0.1 ? `${elapsed.toFixed(1)}s` : "";
-}
-
-/* ------------------------------------------------------------- workbench */
-function selectTab(tab) {
-  state.tab = tab;
-  document.querySelectorAll(".bench-tabs button").forEach((button) => {
-    button.setAttribute("aria-selected", String(button.dataset.tab === tab));
-  });
-  document.querySelectorAll(".bench-pane").forEach((pane) => {
-    pane.hidden = pane.dataset.pane !== tab;
-  });
-  if (tab === "files") loadFiles();
-}
-
-function setBenchOpen(open) {
-  state.benchOpen = open;
-  document.querySelector(".app").dataset.bench = open ? "open" : "closed";
-  $("benchToggle").setAttribute("aria-pressed", String(open));
-  try { localStorage.setItem("zgent.bench", open ? "open" : "closed"); } catch { /* ignore */ }
-  if (open && state.tab === "files") loadFiles();
-}
-
-function setTodos(todos) {
-  state.todos = todos && Array.isArray(todos.items) && todos.items.length ? todos : null;
-  renderTodos();
-}
-
-function renderTodos() {
-  const list = $("todoList");
-  const empty = $("planEmpty");
-  const meter = $("planMeter");
-  const todos = state.todos;
-  if (!todos) {
-    list.innerHTML = "";
-    list.hidden = true;
-    empty.hidden = false;
-    meter.hidden = true;
-    $("planMeta").textContent = "—";
-    return;
-  }
-  list.hidden = false;
-  empty.hidden = true;
-  meter.hidden = false;
-  meter.firstElementChild.style.width = `${todos.total ? Math.round((todos.completed / todos.total) * 100) : 0}%`;
-  $("planMeta").textContent = `${todos.completed}/${todos.total} 已完成`;
-  list.innerHTML = todos.items.map((item) => `
-    <li class="todo ${escapeHtml(item.status)}">
-      <span class="todo-mark" aria-hidden="true"></span>
-      <span class="todo-text">${escapeHtml(item.content)}</span>
-    </li>`).join("");
-}
-
-function logCall(id, name, args) {
-  state.calls.unshift({ id, name, args, state: "running", at: new Date() });
-  renderCalls();
-}
-
-function finishCall(id, output) {
-  const entry = state.calls.find((item) => item.id === id);
-  if (!entry) return;
-  entry.state = /^错误/.test(String(output || "")) ? "error" : "done";
-  renderCalls();
-}
-
-function renderCalls() {
-  $("toolMeta").textContent = `${state.calls.length} 次`;
-  $("callLog").innerHTML = state.calls.slice(0, 40).map((call) => `
-    <div class="call ${call.state}">
-      <span class="call-dot"></span>
-      <span class="call-name">${escapeHtml(call.name)}</span>
-      <span class="call-args">${escapeHtml(String(call.args || "").slice(0, 120))}</span>
-    </div>`).join("") || `<div class="pane-empty">本轮还没有工具调用。</div>`;
-}
-
-function renderCatalog() {
-  $("catalogMeta").textContent = `${state.catalog.length} 个`;
-  $("catalog").innerHTML = state.catalog.map((tool) => `
-    <div class="cat">
-      <div class="cat-head">
-        <span class="cat-name">${escapeHtml(tool.name)}</span>
-        ${tool.requires_approval ? `<span class="cat-tag warn">需批准</span>` : ""}
-        ${tool.side_effect && !tool.requires_approval ? `<span class="cat-tag">写工作区</span>` : ""}
-      </div>
-      <div class="cat-desc">${escapeHtml(tool.description)}</div>
-    </div>`).join("");
-}
-
-function pushChecks(data) {
-  state.checks.unshift({
-    passed: Boolean(data.passed),
-    stage: data.stage || "final",
-    items: data.checks || [],
-    at: new Date(),
-  });
-  renderChecks();
-}
-
-function renderChecks() {
-  const empty = $("checksEmpty");
-  const list = $("checkList");
-  if (!state.checks.length) {
-    list.innerHTML = "";
-    empty.hidden = false;
-    $("checksMeta").textContent = "—";
-    return;
-  }
-  empty.hidden = true;
-  const latest = state.checks[0];
-  $("checksMeta").textContent = latest.passed ? "最近一次通过" : "最近一次未通过";
-  list.innerHTML = state.checks.slice(0, 8).map((round) => `
-    <div class="check-round ${round.passed ? "ok" : "bad"}">
-      <div class="check-round-head">
-        <span>${round.passed ? "通过" : "未通过"}</span>
-        <span class="check-time">${round.at.toLocaleTimeString()}</span>
-      </div>
-      ${round.items.map((item) => `
-        <div class="check-item">
-          <span class="check-mark">${item.passed ? "✓" : "✕"}</span>
-          <span class="check-name">${escapeHtml(item.name)}</span>
-          <span class="check-detail">${escapeHtml(item.detail || "")}</span>
-        </div>`).join("")}
-    </div>`).join("");
-}
-
-function resetRunPanels() {
-  state.calls = [];
-  state.checks = [];
-  renderCalls();
-  renderChecks();
-}
-
-async function loadFiles() {
-  try {
-    const data = await apiGet("/api/files");
-    state.files = Array.isArray(data.entries) ? data.entries : [];
-    state.agentRoot = data.root || "";
-    renderFiles();
-  } catch (error) {
-    $("fileTree").innerHTML = `<div class="pane-empty">读取工作区失败：${escapeHtml(error.message)}</div>`;
-  }
-}
-
-function renderFiles() {
-  $("fileRoot").textContent = state.agentRoot || "—";
-  if (!state.files.length) {
-    $("fileTree").innerHTML = `<div class="pane-empty">工作区还是空的。让 Zgent 写文件或跑命令后，这里会列出产出。</div>`;
-    return;
-  }
-  $("fileTree").innerHTML = state.files.map((entry) => {
-    const depth = entry.path.split("/").length - 1;
-    const name = entry.path.split("/").pop();
-    return `<button type="button" class="file ${entry.type}" data-path="${escapeHtml(entry.path)}"
-      style="padding-left:${10 + depth * 12}px" ${entry.type === "dir" ? "disabled" : ""}>
-      <span class="file-icon">${entry.type === "dir" ? "▸" : "·"}</span>
-      <span class="file-name">${escapeHtml(name)}</span>
-      ${entry.type === "file" ? `<span class="file-size">${formatBytes(entry.size)}</span>` : ""}
-    </button>`;
-  }).join("");
-}
-
-function formatBytes(size) {
-  if (!size) return "";
-  if (size < 1024) return `${size} B`;
-  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
-  return `${(size / 1048576).toFixed(1)} MB`;
-}
-
-async function previewFile(path) {
-  try {
-    const response = await fetch(apiUrl("/api/file", { path }));
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error || "读取失败");
-    $("previewName").textContent = data.path + (data.truncated ? "（已截断）" : "");
-    $("previewBody").textContent = data.content;
-    $("filePreview").hidden = false;
-  } catch (error) {
-    toast("预览失败：" + error.message, "bad");
-  }
-}
-
-function addApprovalCard(container, data) {
-  const card = document.createElement("div");
-  card.className = "approval";
-  card.dataset.id = data.id;
-  card.innerHTML = `
-    <div class="approval-head">
-      <span class="approval-badge">需要批准</span>
-      <span class="approval-name">${escapeHtml(data.name)}</span>
-    </div>
-    <pre class="approval-args">${escapeHtml(data.arguments || "{}")}</pre>
-    <div class="approval-actions">
-      <button type="button" class="btn primary" data-approve="true">批准执行</button>
-      <button type="button" class="btn ghost" data-approve="false">拒绝</button>
-    </div>`;
-  container.appendChild(card);
-  scrollDown();
-  selectTab("tools");
-  return card;
-}
-
-async function resolveApproval(card, approved) {
-  if (card.dataset.done === "true") return;
-  card.dataset.done = "true";
-  card.querySelectorAll("button").forEach((button) => { button.disabled = true; });
-  try {
-    await apiPost(`/api/approvals/${encodeURIComponent(card.dataset.id)}`, { approved });
-  } catch (error) {
-    toast("审批提交失败：" + error.message, "bad");
-  }
-}
-
-function markApproval(card, approved) {
-  if (!card) return;
-  card.dataset.state = approved ? "approved" : "denied";
-  const badge = card.querySelector(".approval-badge");
-  if (badge) badge.textContent = approved ? "已批准" : "已拒绝";
-  card.querySelector(".approval-actions").innerHTML =
-    `<span class="approval-result">${approved ? "已批准，执行中" : "已拒绝，未执行"}</span>`;
-}
-
-
-/* --------------------------------------------------------------- streaming */
-function formatTokens(value) {
-  const number = Number(value || 0);
-  if (number >= 1000000) return `${(number / 1000000).toFixed(1)}M`;
-  if (number >= 1000) return `${(number / 1000).toFixed(number >= 10000 ? 0 : 1)}k`;
-  return String(Math.round(number));
-}
-
-/* 上下文状态条：占用比例 + 预算，来自后端每一步的真实估算。 */
-function setContext(used, budget) {
-  state.contextUsed = Number(used || 0);
-  if (budget) state.contextBudget = Number(budget);
-  const fill = $("ctxFill");
-  const text = $("ctxText");
-  const meter = $("ctxMeter");
-  if (!fill || !text || !meter) return;
-  const limit = Number(state.contextBudget || 0);
-  const percent = limit ? Math.min(100, Math.round((state.contextUsed / limit) * 100)) : 0;
-  fill.style.width = `${percent}%`;
-  fill.dataset.level = percent >= 90 ? "hot" : percent >= 70 ? "warm" : "ok";
-  text.textContent = `${formatTokens(state.contextUsed)}/${formatTokens(limit)}`;
-  meter.title = `上下文占用 ${percent}%：约 ${state.contextUsed} / ${limit} token（本地估算）`;
-}
-
-/* 首字延迟与输出速度：客户端实测，模型服务不回报时也能看。 */
-function setPerf(patch) {
-  state.perf = { ...state.perf, ...patch };
-  const node = $("ctxPerf");
-  if (!node) return;
-  const parts = [];
-  if (state.perf.ttft) parts.push(`首字 ${(state.perf.ttft / 1000).toFixed(1)}s`);
-  if (state.perf.tps) parts.push(`${Math.round(state.perf.tps)} tok/s`);
-  node.textContent = parts.join(" · ");
-  node.title = parts.join(" · ");
-}
-
-function setUsage(data) {
-  if (!data) return;
-  state.usage = data;
-  const chip = $("usageChip");
-  if (chip) {
-    const total = Number(data.total_tokens || 0);
-    if (!total) {
-      chip.hidden = true;
-    } else {
-      const mark = data.estimated ? "≈" : "";
-      chip.hidden = false;
-      chip.textContent = `${mark}${total.toLocaleString()} token`;
-      chip.title =
-        `本会话累计用量：输入 ${Number(data.prompt_tokens || 0).toLocaleString()} / ` +
-        `输出 ${Number(data.completion_tokens || 0).toLocaleString()}` +
-        (data.estimated ? "（服务未回报用量，按本地估算）" : "");
-    }
-  }
-  if (data.context_tokens !== undefined) {
-    setContext(data.context_tokens, data.context_budget);
-  }
-}
-
-function handleEvent(event, context) {
-  const data = event.data || {};
-  if (event.type === "turn_start") {
-    setPerf({ ttft: 0, tps: 0 });
-    return;
-  }
-  if (event.type === "turn_end") {
-    const usage = data.usage || {};
-    const seconds = state.perf.startedAt ? (performance.now() - state.perf.startedAt) / 1000 : 0;
-    const completion = Number(usage.completion_tokens || 0);
-    setPerf({ tps: seconds > 0.4 && completion ? completion / seconds : 0 });
-    return;
-  }
-  if (event.type === "text_delta") {
-    context.append(data.text || "");
-    return;
-  }
-  if (event.type === "tool_call") {
-    addToolChip(context.tools, data, context.registry);
-    return;
-  }
-  if (event.type === "tool_result") {
-    const entry = context.registry.get(data.id);
-    if (entry) finishTool(entry, data.output);
-    finishCall(data.id, data.output);
-    scrollDown();
-    return;
-  }
-  if (event.type === "approval_required") {
-    context.approvals.set(data.id, addApprovalCard(context.tools, data));
-    return;
-  }
-  if (event.type === "approval_resolved") {
-    markApproval(context.approvals.get(data.id), Boolean(data.approved));
-    return;
-  }
-  if (event.type === "todo_updated") {
-    setTodos(data);
-    selectTab("plan");
-    return;
-  }
-  if (event.type === "workspace_changed") {
-    if (state.tab === "files") loadFiles();
-    return;
-  }
-  if (event.type === "skill_selected") {
-    const line = document.createElement("div");
-    line.className = "notice";
-    line.textContent = `自动选择能力包：${data.name || ""}（${Number(data.score || 0).toFixed(2)}）`;
-    context.tools.appendChild(line);
-    scrollDown();
-    return;
-  }
-  if (event.type === "verification") {
-    pushChecks(data);
-    const line = document.createElement("div");
-    line.className = "notice";
-    const failed = (data.checks || []).filter((item) => !item.passed);
-    line.textContent = data.passed
-      ? "验收通过"
-      : `验收未通过${failed.length ? `：${failed.map((item) => item.name).join("、")}` : ""}`;
-    context.tools.appendChild(line);
-    scrollDown();
-    return;
-  }
-  if (event.type === "repair_started") {
-    const line = document.createElement("div");
-    line.className = "notice";
-    line.textContent = `开始修复 ${data.attempt || 0}/${data.max_repairs || 0}`;
-    context.tools.appendChild(line);
-    scrollDown();
-    return;
-  }
-  if (event.type === "usage") {
-    setUsage(data);
-    return;
-  }
-  if (event.type === "context_compacted") {
-    const line = document.createElement("div");
-    line.className = "notice";
-    const dropped = Number(data.dropped_messages || 0);
-    const kept = Number(data.kept_tokens || 0);
-    const reason = data.reason === "provider_context_error" ? "（模型报上下文超限，重试前压缩）" : "";
-    line.textContent = dropped
-      ? `上下文已压缩${reason}：丢弃 ${dropped} 条早期历史，保留约 ${kept} token`
-      : `上下文已压缩${reason}：旧工具输出已裁剪，保留约 ${kept} token`;
-    context.tools.appendChild(line);
-    scrollDown();
-    return;
-  }
-  if (event.type === "error") {
-    const box = document.createElement("div");
-    box.className = "error-box";
-    box.textContent = data.message || "未知错误";
-    context.tools.appendChild(box);
-    scrollDown();
-    return;
-  }
-  if (event.type === "run_cancelled") {
-    const line = document.createElement("div");
-    line.className = "notice";
-    line.textContent = "已停止本轮任务。";
-    context.tools.appendChild(line);
-    scrollDown();
-    return;
-  }
-  if (event.type === "notice") {
-    const line = document.createElement("div");
-    line.className = "notice";
-    line.textContent = data.message || "";
-    context.tools.appendChild(line);
-    scrollDown();
-  }
-}
-
-async function send(text) {
-  if (state.busy || !text.trim()) return;
-  state.busy = true;
-  setBusy(true);
-
-  if (thread().querySelector(".empty")) thread().innerHTML = "";
-  addMessage("user", text);
-
-  const acceptance = readAcceptance();
-  const verify = $("verifyToggle").checked && acceptance.length > 0;
-  resetRunPanels();
-
-  const wrap = document.createElement("article");
-  wrap.className = "msg assistant";
-
-  const meta = document.createElement("div");
-  meta.className = "msg-meta";
-  meta.innerHTML = `<span class="who">Zgent</span><span class="status">思考中…</span>`;
-  const status = meta.querySelector(".status");
-  const actions = document.createElement("div");
-  actions.className = "msg-actions";
-  meta.appendChild(actions);
-
-  const tools = document.createElement("div");
-  tools.className = "tools";
-
-  const body = document.createElement("div");
-  body.className = "body streaming";
-  const textNode = document.createElement("span");
-  const caret = document.createElement("span");
-  caret.className = "caret";
-  body.append(textNode, caret);
-
-  wrap.append(meta, tools, body);
-  thread().appendChild(wrap);
-  scrollDown(true);
-
-  let raw = "";
-  let aborted = false;
-  const registry = new Map();
-  const approvals = new Map();
-  const context = {
-    tools,
-    registry,
-    approvals,
-    append(delta) {
-      if (!state.perf.ttft) setPerf({ ttft: performance.now() - state.perf.startedAt });
-      raw += delta;
-      textNode.textContent = raw;
-      if (status) status.remove();
-      scrollDown();
-    },
-  };
-
-  state.controller = new AbortController();
-  state.perf = { ttft: 0, tps: 0, startedAt: performance.now() };
-
-  try {
-    const response = await fetch("/api/chat", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        project: state.project,
-        text,
-        session: state.session,
-        skill: state.skill,
-        acceptance,
-        verify,
-        effort: state.effort,
-        permission: state.permission,
-        run_mode: state.runMode,
-      }),
-      signal: state.controller.signal,
-    });
-    if (!response.ok || !response.body) throw new Error("HTTP " + response.status);
-
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
-      let index;
-      while ((index = buffer.indexOf("\n\n")) >= 0) {
-        const chunk = buffer.slice(0, index);
-        buffer = buffer.slice(index + 2);
-        if (!chunk.startsWith("data:")) continue;
-        const payload = chunk.slice(5).trim();
-        if (!payload) continue;
-        try {
-          handleEvent(JSON.parse(payload), context);
-        } catch (error) {
-          console.warn("bad event", payload);
-        }
-      }
-    }
-  } catch (error) {
-    if (error.name === "AbortError") {
-      aborted = true;
-    } else {
-      const box = document.createElement("div");
-      box.className = "error-box";
-      box.textContent = "请求失败：" + error.message;
-      tools.appendChild(box);
-    }
-  } finally {
-    caret.remove();
-    body.classList.remove("streaming");
-    body.classList.add("prose");
-    status.remove();
-
-    if (raw) {
-      body.innerHTML = renderMarkdown(raw);
-      wrap.dataset.raw = raw;
-      if (aborted) {
-        const flag = document.createElement("span");
-        flag.className = "stopped";
-        flag.textContent = "已停止生成";
-        body.appendChild(flag);
-      }
-    } else if (aborted) {
-      body.innerHTML = `<span class="stopped">已停止生成</span>`;
-    } else {
-      body.innerHTML = `<span style="color:var(--ink-4)">（本轮没有文本输出）</span>`;
-    }
-
-    fillMessageActions(actions, () => wrap.dataset.raw || "");
-
-    state.busy = false;
-    state.controller = null;
-    setBusy(false);
-    scrollDown();
-    loadHistory();
-  }
-}
-
-function setBusy(busy) {
-  const button = $("send");
-  button.classList.toggle("stop", busy);
-  button.innerHTML = busy
-    ? '停止<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4.6" y="4.6" width="6.8" height="6.8" rx="1.4"></rect></svg>'
-    : '发送<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3.6M4.2 7.2 8 3.4l3.8 3.8"></path></svg>';
-  button.type = busy ? "button" : "submit";
-  button.disabled = false;
-}
-
-async function stop() {
-  if (state.controller) state.controller.abort();
-  if (state.session) {
-    try {
-      await apiPost("/api/cancel", { session: state.session });
-    } catch (error) { /* 后端没在跑也没关系 */ }
-  }
-  if (state.remoteRun) {
-    state.remoteRun = false;
-    state.busy = false;
-    setBusy(false);
-  }
-}
-
-/* -------------------------------------------------------------------- boot */
-function resizeInput() {
-  const input = $("input");
-  input.style.height = "auto";
-  input.style.height = Math.min(input.scrollHeight, 190) + "px";
-}
-
-function readAcceptance() {
-  return $("acceptInput").value
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .slice(0, 20);
-}
-
-function syncAcceptCount() {
-  const count = readAcceptance().length;
-  const badge = $("acceptCount");
-  badge.hidden = count === 0;
-  badge.textContent = String(count);
-  $("acceptToggle").classList.toggle("on", count > 0 || !$("acceptPanel").hidden);
-}
-
-/* --------------------------------------------------- 输入区的四个标准件 */
-function loadModePrefs() {
-  try {
-    state.effort = localStorage.getItem("zgent.effort") || "";
-    state.permission = localStorage.getItem("zgent.permission") || "";
-    state.runMode = localStorage.getItem("zgent.runMode") || "";
-  } catch (error) { /* ignore */ }
-}
-
-function modeLabel(items, value, fallback) {
-  const found = (items || []).find((item) => item.value === value);
-  return found ? found.label : fallback;
-}
-
-/* 通用下拉：一个按钮 + 一组选项，选项里可以带一句解释。 */
-function renderPicker(menu, items, current, onPick) {
-  if (!menu) return;
-  const rows = (items || []).map((item) => `
-    <button class="pick${item.value === current ? " on" : ""}" type="button" data-value="${escapeHtml(item.value)}"
-      title="${escapeHtml(item.hint || item.label || "")}">
-      <span class="pick-mark" aria-hidden="true">${item.value === current ? "✓" : ""}</span>
-      <span class="pick-body">
-        <span class="pick-title">${escapeHtml(item.label)}</span>
-        ${item.hint ? `<span class="pick-hint">${escapeHtml(item.hint)}</span>` : ""}
-      </span>
-    </button>`).join("");
-  menu.innerHTML = rows || `<div class="pick-empty">暂无可选项</div>`;
-  menu.onclick = (event) => {
-    const button = event.target.closest(".pick");
-    if (!button) return;
-    onPick(button.dataset.value);
-    closePickers();
-  };
-}
-
-function closePickers() {
-  document.querySelectorAll(".picker").forEach((picker) => {
-    picker.dataset.open = "false";
-    const trigger = picker.querySelector(".picker-trigger");
-    if (trigger) trigger.setAttribute("aria-expanded", "false");
-    const menu = picker.querySelector(".picker-menu");
-    if (menu) menu.hidden = true;
-  });
-}
-
-function togglePicker(id) {
-  const picker = $(id);
-  if (!picker) return;
-  const wasOpen = picker.dataset.open === "true";
-  closePickers();
-  if (wasOpen) return;
-  picker.dataset.open = "true";
-  const trigger = picker.querySelector(".picker-trigger");
-  if (trigger) trigger.setAttribute("aria-expanded", "true");
-  const menu = picker.querySelector(".picker-menu");
-  if (menu) menu.hidden = false;
-}
-
-function setEffort(value) {
-  state.effort = value;
-  try { localStorage.setItem("zgent.effort", value); } catch (error) { /* ignore */ }
-  renderPickers();
-}
-
-function setPermission(value) {
-  state.permission = value;
-  try { localStorage.setItem("zgent.permission", value); } catch (error) { /* ignore */ }
-  renderPickers();
-}
-
-function setRunMode(value) {
-  state.runMode = value;
-  try { localStorage.setItem("zgent.runMode", value); } catch (error) { /* ignore */ }
-  renderPickers();
-}
-
-function renderPickers() {
-  const efforts = state.modes.efforts || [];
-  const permissions = state.modes.permissions || [];
-  renderPicker($("effortMenu"), efforts, state.effort, (value) => setEffort(value));
-  renderPicker($("permissionMenu"), permissions, state.permission, (value) => setPermission(value));
-  const effortLabel = $("effortLabel");
-  if (effortLabel) effortLabel.textContent = `推理 ${modeLabel(efforts, state.effort, "中")}`;
-  const permissionLabel = $("permissionLabel");
-  if (permissionLabel) permissionLabel.textContent = modeLabel(permissions, state.permission, "智能授权");
-  document.querySelectorAll("#runMode button").forEach((button) => {
-    button.setAttribute("aria-pressed", String(button.dataset.mode === state.runMode));
-  });
-  const banner = $("modeBanner");
-  if (banner) banner.hidden = state.runMode !== "plan";
-  const composer = $("composer");
-  if (composer) composer.dataset.mode = state.runMode;
-}
-
-async function loadModes() {
-  try {
-    const data = await apiGet("/api/modes");
-    state.modes = {
-      efforts: data.efforts || [],
-      permissions: data.permissions || [],
-      run_modes: data.run_modes || [],
-      defaults: data.defaults || {},
-    };
-    const defaults = state.modes.defaults;
-    state.effort = state.effort || defaults.effort || "medium";
-    state.permission = state.permission || defaults.permission || "smart";
-    state.runMode = state.runMode || defaults.run_mode || "act";
-  } catch (error) {
-    state.effort = state.effort || "medium";
-    state.permission = state.permission || "smart";
-    state.runMode = state.runMode || "act";
-  }
-  renderPickers();
-}
-
-/* ------------------------------------------------------------------ 项目 */
-function renderProjects() {
-  const box = $("projectList");
-  if (!box) return;
-  if (!state.projects.length) {
-    box.innerHTML = `<div class="project-empty">还没有项目，点右上角 + 添加一个目录。</div>`;
-    return;
-  }
-  box.innerHTML = state.projects.map((project) => `
-    <div class="project${project.active ? " active" : ""}${project.missing ? " missing" : ""}" data-id="${escapeHtml(project.id)}">
-      <button class="project-open" type="button" title="${escapeHtml(project.path)}">
-        <span class="project-icon" aria-hidden="true">▤</span>
-        <span class="project-meta">
-          <span class="project-name">${escapeHtml(project.name)}</span>
-          <span class="project-path">${escapeHtml(project.path)}</span>
-        </span>
-      </button>
-      <button class="project-remove" type="button" data-act="remove" title="从列表移除" aria-label="移除项目">
-        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"></path></svg>
-      </button>
-    </div>`).join("");
-}
-
-async function activateProject(id) {
-  if (!id || id === state.project) return;
-  if (state.busy) { toast("请先停止当前生成，再切换项目", "bad"); return; }
-  try {
-    const { response, data } = await apiPost("/api/projects/activate", { id });
-    if (!response.ok) throw new Error(data.error || "切换失败");
-    state.projects = data.projects || state.projects;
-    state.project = (data.project && data.project.id) || id;
-    try { localStorage.setItem(PROJECT_KEY, state.project); } catch (error) { /* ignore */ }
-    await loadProject();
-  } catch (error) {
-    toast("切换项目失败：" + error.message, "bad");
-  }
-}
-
-async function loadProject() {
-  const params = {};
-  let remembered = "";
-  try { remembered = localStorage.getItem(sessionKey(state.project)) || ""; } catch (error) { /* ignore */ }
-  if (remembered) params.session = remembered;
-  const data = await apiGet("/api/bootstrap", params);
-  applyBootstrap(data);
-}
-
-async function addProject() {
-  const path = $("projectPath").value.trim();
-  if (!path) { toast("请填写项目目录", "bad"); return; }
-  try {
-    const { response, data } = await apiPost("/api/projects", { path });
-    if (!response.ok) throw new Error(data.error || "添加项目失败");
-    state.projects = data.projects || state.projects;
-    renderProjects();
-    $("projectAddPanel").hidden = true;
-    $("projectPath").value = "";
-    const id = (data.project && data.project.id) || "";
-    if (id && id !== state.project) await activateProject(id);
-    else toast("项目已添加", "good");
-  } catch (error) {
-    toast("添加项目失败：" + error.message, "bad");
-  }
-}
-
-async function removeProject(id) {
-  try {
-    const response = await fetch(`/api/projects/${encodeURIComponent(id)}`, { method: "DELETE" });
-    const data = await response.json();
-    if (!response.ok) { toast(data.error || "移除失败", "bad"); return; }
-    state.projects = data.projects || [];
-    if (state.project === id) {
-      state.project = data.active || (state.projects[0] && state.projects[0].id) || "";
-      try { localStorage.setItem(PROJECT_KEY, state.project); } catch (error) { /* ignore */ }
-      await loadProject();
-    } else {
-      renderProjects();
-    }
-    toast("已从列表移除（项目文件未动）", "good");
-  } catch (error) {
-    toast("移除失败：" + error.message, "bad");
-  }
-}
-
-/* -------------------------------------------------------------------- boot */
-function applyBootstrap(data) {
-  state.projects = (data.projects && data.projects.projects) || state.projects;
-  renderProjects();
-
-  const chip = $("projectChip");
-  if (chip) {
-    chip.textContent = (data.project && data.project.name) || "未选择项目";
-    chip.title = (data.project && data.project.path) || "";
-  }
-
-  rememberSession(data.session);
-  setModelLabel(data.model);
-  apiGet("/api/settings").then((settings) => {
-    const dot = $("modelDot");
-    if (dot) {
-      dot.className = `model-dot${settings.provider === "mock" || settings.provider === "offline" ? " off" : ""}`;
-    }
-  }).catch(() => {});
-
-  const label = $("workspaceLabel");
-  if (label) {
-    const root = data.work_root || data.agent_root || data.workspace || "";
-    label.textContent = root;
-    label.title = data.work_in_project ? `在项目里工作：${root}` : root;
-  }
-
-  renderSkills(data.skills || []);
-  state.catalog = Array.isArray(data.tools) ? data.tools : [];
-  renderCatalog();
-  setTodos(data.todos || null);
-
-  state.usage = null;
-  const usageChip = $("usageChip");
-  if (usageChip) usageChip.hidden = true;
-  setContext(0, data.context_tokens || state.contextBudget);
-
-  if (data.running) {
-    state.remoteRun = true;
-    state.busy = true;
-    setBusy(true);
-    toast("本会话仍有任务在运行，点「停止」可中断", "bad");
-  } else {
-    state.remoteRun = false;
-    state.busy = false;
-    setBusy(false);
-  }
-
-  let saved = "";
-  try { saved = localStorage.getItem("zgent.skill") || ""; } catch { /* ignore */ }
-  if (saved && (data.skills || []).some((skill) => skill.name === saved)) setSkill(saved);
-  else setSkill("");
-
-  thread().innerHTML = "";
-  if (data.messages && data.messages.length) {
-    data.messages.forEach((message) => addMessage(message.role, message.content));
-  } else {
-    showEmpty();
-  }
-  resetRunPanels();
-  loadHistory();
-}
-
-async function boot() {
-  try {
-    loadModePrefs();
-    await loadModes();
-
-    let storedProject = "";
-    let remembered = "";
-    try {
-      storedProject = localStorage.getItem(PROJECT_KEY) || "";
-      remembered = localStorage.getItem(sessionKey(storedProject)) || "";
-    } catch (error) { /* ignore */ }
-
-    const params = {};
-    if (storedProject) params.project = storedProject;
-    if (remembered) params.session = remembered;
-    const response = await fetch(apiUrl("/api/bootstrap", params, storedProject));
-    const data = await response.json();
-    state.project = (data.project && data.project.id) || storedProject || "";
-    try { localStorage.setItem(PROJECT_KEY, state.project); } catch (error) { /* ignore */ }
-    applyBootstrap(data);
-  } catch (error) {
-    setModelLabel("连接失败");
-    $("modelDot").className = "model-dot err";
-    const box = document.createElement("div");
-    box.className = "error-box";
-    box.textContent = "无法连接后端：" + error.message;
-    thread().appendChild(box);
-  }
-
-}
-
-/* ------------------------------------------------------------------- wiring */
-$("input").addEventListener("input", resizeInput);
-
-$("input").addEventListener("keydown", (event) => {
-  if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
-  event.preventDefault();
-  $("composer").requestSubmit();
-});
-
-$("composer").addEventListener("submit", (event) => {
-  event.preventDefault();
-  const input = $("input");
-  const text = input.value.trim();
-  if (!text || state.busy) return;
-  input.value = "";
-  resizeInput();
-  send(text);
-});
-
-$("send").addEventListener("click", (event) => {
-  if (state.busy) {
-    event.preventDefault();
-    stop();
-  }
-});
-
-document.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape") return;
-  if (document.querySelector('.picker[data-open="true"]')) {
-    closePickers();
-    event.stopPropagation();
-    return;
-  }
-  if (state.busy && !modelMenuOpen) {
-    event.preventDefault();
-    stop();
-  }
-});
-
-$("exportSession").addEventListener("click", () => {
-  if (!state.session) return;
-  const link = document.createElement("a");
-  link.href = apiUrl(`/api/sessions/${encodeURIComponent(state.session)}/export`);
-  link.download = "";
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-});
-
-/* --------------------------------------------------------- 项目与用户入口 */
-$("newTask").addEventListener("click", async () => {
-  if (state.busy) return;
-  try {
-    const { response, data } = await apiPost("/api/session");
-    if (!response.ok) throw new Error(data.error || "新建失败");
-    rememberSession(data.session);
-    thread().innerHTML = "";
-    resetRunPanels();
-    setTodos(null);
-    showEmpty();
-    $("input").focus();
-  } catch (error) {
-    toast("新建任务失败：" + error.message, "bad");
-  }
-});
-
-$("userEntry").addEventListener("click", () => {
-  window.location.href = settingsUrl();
-});
-
-$("projectAdd").addEventListener("click", () => {
-  const panel = $("projectAddPanel");
-  panel.hidden = !panel.hidden;
-  if (!panel.hidden) $("projectPath").focus();
-});
-$("projectAddCancel").addEventListener("click", () => {
-  $("projectAddPanel").hidden = true;
-});
-$("projectAddOk").addEventListener("click", addProject);
-$("projectPath").addEventListener("keydown", (event) => {
-  if (event.key === "Enter") { event.preventDefault(); addProject(); }
-});
-$("projectList").addEventListener("click", (event) => {
-  const row = event.target.closest(".project");
-  if (!row) return;
-  const id = row.dataset.id;
-  if (event.target.closest("[data-act='remove']")) {
-    event.stopPropagation();
-    removeProject(id);
-    return;
-  }
-  activateProject(id);
-});
-
-/* ---------------------------------------------------------- 输入区标准件 */
-$("skillTrigger").addEventListener("click", (event) => {
-  event.stopPropagation();
-  togglePicker("skillPicker");
-});
-$("effortTrigger").addEventListener("click", (event) => {
-  event.stopPropagation();
-  togglePicker("effortPicker");
-});
-$("permissionTrigger").addEventListener("click", (event) => {
-  event.stopPropagation();
-  togglePicker("permissionPicker");
-});
-$("runMode").addEventListener("click", (event) => {
-  const button = event.target.closest("[data-mode]");
-  if (button) setRunMode(button.dataset.mode);
-});
-document.addEventListener("pointerdown", (event) => {
-  if (!event.target.closest(".picker")) closePickers();
-});
-
-/* ---------------------------------------------------------- history wiring */
-$("historyRefresh").addEventListener("click", loadHistory);
-$("historySearch").addEventListener("input", renderHistory);
-$("historyToggle").addEventListener("click", (event) => {
-  event.stopPropagation();
-  const panel = $("historyPanel");
-  const open = panel.dataset.open !== "true";
-  panel.dataset.open = String(open);
-  $("historyBackdrop").dataset.open = String(open);
-});
-$("historyBackdrop").addEventListener("click", closeHistoryDrawer);
-$("historyList").addEventListener("click", (event) => {
-  const item = event.target.closest(".history-item");
-  if (!item) return;
-  const operation = event.target.closest("[data-act]");
-  if (operation) {
-    event.stopPropagation();
-    if (operation.dataset.act === "rename") startRename(item, item.dataset.id);
-    else deleteSession(item.dataset.id);
-    return;
-  }
-  if (event.target.closest(".history-rename")) return;
-  openSession(item.dataset.id);
-});
-
-$("thread").addEventListener("click", async (event) => {
-  const approve = event.target.closest("[data-approve]");
-  if (approve) {
-    const card = approve.closest(".approval");
-    if (card) resolveApproval(card, approve.dataset.approve === "true");
-    return;
-  }
-  const button = event.target.closest("[data-copy-code]");
-  if (!button) return;
-  const block = button.closest(".code-block");
-  const code = block?.querySelector("code")?.textContent || "";
-  await copyText(code);
-  button.textContent = "已复制";
-  setTimeout(() => { button.textContent = "复制"; }, 1200);
-});
-
-/* --------------------------------------------------------- workbench wiring */
-document.querySelector(".bench-tabs").addEventListener("click", (event) => {
-  const button = event.target.closest("[data-tab]");
-  if (button) selectTab(button.dataset.tab);
-});
-$("benchToggle").addEventListener("click", () => setBenchOpen(!state.benchOpen));
-$("benchClose").addEventListener("click", () => setBenchOpen(false));
-$("filesRefresh").addEventListener("click", loadFiles);
-$("previewClose").addEventListener("click", () => { $("filePreview").hidden = true; });
-$("fileTree").addEventListener("click", (event) => {
-  const button = event.target.closest(".file");
-  if (button && !button.disabled) previewFile(button.dataset.path);
-});
-
-$("acceptToggle").addEventListener("click", () => {
-  const panel = $("acceptPanel");
-  panel.hidden = !panel.hidden;
-  $("acceptToggle").setAttribute("aria-expanded", String(!panel.hidden));
-  syncAcceptCount();
-  if (!panel.hidden) $("acceptInput").focus();
-});
-$("acceptInput").addEventListener("input", syncAcceptCount);
-$("verifyToggle").addEventListener("change", syncAcceptCount);
-
-/* ---------------------------------------------------------- model switcher */
-const RECENT_KEY = "zgent.recent-models";
-let modelData = null;
-let modelMenuOpen = false;
-
-function toast(message, kind = "") {
-  const node = document.createElement("div");
-  node.className = `toast ${kind}`.trim();
-  node.textContent = message;
-  $("toastHost").appendChild(node);
-  setTimeout(() => node.remove(), 3200);
-}
-
-function setModelLabel(model, provider = "", workspace = "") {
-  const label = model || "未配置";
-  $("modelLabel").textContent = label;
-  $("modelTrigger").title = `当前模型：${label}${workspace ? ` · ${workspace}` : ""}\n点击切换`;
-  $("modelDot").className = `model-dot${provider === "mock" || provider === "offline" ? " off" : ""}`;
-  $("mmCurrent").textContent = `当前 · ${label}`;
-}
-
-function readRecent() {
-  try {
-    const value = JSON.parse(localStorage.getItem(RECENT_KEY) || "[]");
-    return Array.isArray(value) ? value.slice(0, 8) : [];
-  } catch (error) {
-    return [];
-  }
-}
-
-function rememberModel(entry) {
-  if (!entry?.model) return;
-  const list = readRecent().filter((item) =>
-    !(item.model === entry.model && item.base_url === entry.base_url));
-  list.unshift({ ...entry, at: Date.now() });
-  try { localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, 8))); } catch (error) { /* ignore */ }
-}
-
-function shortHost(baseUrl) {
-  try { return new URL(baseUrl).host; } catch (error) { return baseUrl || ""; }
-}
-
-function sameUrl(left, right) {
-  return String(left || "").replace(/\/+$/, "") === String(right || "").replace(/\/+$/, "");
-}
-
-function modelRow({ title, subtitle, tag, current, kind, value, extra }) {
-  const payload = escapeHtml(JSON.stringify({ kind, value, extra }));
-  return `<button class="mm-item" type="button" data-model="${payload}" aria-current="${current ? "true" : "false"}">
-    <span class="mm-mark">${current ? "✓" : ""}</span>
-    <span class="mm-body"><span class="mm-title">${escapeHtml(title)}</span><span class="mm-sub">${escapeHtml(subtitle || "")}</span></span>
-    ${tag ? `<span class="mm-tag">${escapeHtml(tag)}</span>` : ""}
-  </button>`;
-}
-
-function renderModelList() {
-  if (!modelData?.settings) return;
-  const { settings, test } = modelData;
-  const query = $("mmSearch").value.trim().toLowerCase();
-  const currentModel = settings.model || "";
-  const host = shortHost(settings.base_url);
-  const models = test.ok && Array.isArray(test.models) ? test.models : [];
-  const rows = [];
-
-  if (models.length) {
-    const matched = models.filter((name) => String(name).toLowerCase().includes(query));
-    if (matched.length) {
-      rows.push(`<div class="mm-group">当前服务 · ${escapeHtml(host || settings.provider)}</div>`);
-      matched.forEach((name) => rows.push(modelRow({
-        title: name, subtitle: `${settings.provider} · ${host}`, tag: "模型",
-        current: name === currentModel, kind: "model", value: name,
-      })));
-    }
-  }
-
-  const recent = readRecent().filter((item) =>
-    (!item.base_url || sameUrl(item.base_url, settings.base_url))
-    && String(item.model || "").toLowerCase().includes(query));
-  if (recent.length) {
-    rows.push(`<div class="mm-group">最近使用</div>`);
-    recent.forEach((item) => rows.push(modelRow({
-      title: item.model, subtitle: shortHost(item.base_url) || item.provider || "同当前服务",
-      tag: "最近", current: item.model === currentModel, kind: "recent", value: item.model, extra: item,
-    })));
-  }
-
-  const presets = (settings.presets || []).filter((preset) => {
-    const text = `${preset.name} ${preset.id} ${preset.model} ${preset.note}`.toLowerCase();
-    return !query || text.includes(query);
-  });
-  if (presets.length) {
-    rows.push(`<div class="mm-group">切换服务</div>`);
-    presets.forEach((preset) => rows.push(modelRow({
-      title: preset.name, subtitle: preset.model || preset.note, tag: preset.group,
-      current: preset.provider === settings.provider
-        && sameUrl(preset.base_url, settings.base_url)
-        && preset.model === currentModel,
-      kind: "preset", value: preset.id, extra: preset,
-    })));
-  }
-
-  const exact = models.some((name) => String(name).toLowerCase() === query)
-    || recent.some((item) => String(item.model || "").toLowerCase() === query);
-  if (query && !exact) {
-    const custom = $("mmSearch").value.trim();
-    rows.push(`<div class="mm-group">自定义</div>`);
-    rows.push(modelRow({
-      title: custom, subtitle: `在当前服务 ${host || ""} 使用这个模型名`, tag: "使用",
-      kind: "custom", value: custom,
-    }));
-  }
-
-  if (!rows.length) rows.push(`<div class="mm-empty">没有匹配的模型，去「全部设置」里手动填写。</div>`);
-  $("mmList").innerHTML = rows.join("");
-}
-
-function settingsUrl(extra) {
-  const url = new URL("/settings", location.origin);
-  if (state.project) url.searchParams.set("project", state.project);
-  if (extra) url.searchParams.set(extra.key, extra.value);
-  return url.pathname + url.search;
-}
-
-function openModelMenu() {
-  const menu = $("modelMenu");
-  menu.hidden = false;
-  modelMenuOpen = true;
-  $("mmSettings").href = settingsUrl();
-  $("modelTrigger").setAttribute("aria-expanded", "true");
-  $("mmStatus").textContent = "正在读取配置…";
-  $("mmList").innerHTML = `<div class="mm-loading">正在读取配置…</div>`;
-  $("mmSearch").value = "";
-
-  apiGet("/api/settings").then((settings) => {
-    modelData = { settings, test: { ok: false, models: [] } };
-    renderModelList();
-    $("mmStatus").textContent = "正在拉取模型列表…";
-    return apiPost("/api/settings/test").then(({ data }) => data);
-  }).then((test) => {
-    if (!modelData) return;
-    modelData.test = test && test.ok ? test : { ok: false, models: [] };
-    renderModelList();
-    $("mmStatus").textContent = modelData.test.models.length
-      ? `服务响应 ${test.latency_ms ?? 0} ms`
-      : (test?.error ? "服务暂不可用，可切换预设" : "切换后立即生效");
-  }).catch((error) => {
-    $("mmList").innerHTML = `<div class="mm-empty">读取配置失败：${escapeHtml(error.message)}</div>`;
-    $("mmStatus").textContent = "请检查服务";
-  });
-  setTimeout(() => $("mmSearch").focus(), 0);
-}
-
-function closeModelMenu() {
-  $("modelMenu").hidden = true;
-  modelMenuOpen = false;
-  $("modelTrigger").setAttribute("aria-expanded", "false");
-}
-
-/* 预设里写的是示例模型名（例如 local-model），直接套用会把真实 ID 覆盖掉。
-   切换到任何 OpenAI 兼容服务前先探测 /models，优先用服务实际提供的模型。 */
-async function discoverModel(candidate) {
-  try {
-    const { data } = await apiPost("/api/settings/test", candidate);
-    const models = data.ok && Array.isArray(data.models) ? data.models : [];
-    if (!models.length) return { model: "", models: [], error: data.error || "" };
-    const preferred = candidate.model && models.find(
-      (name) => String(name) === candidate.model
-      || String(name).split("/").pop() === String(candidate.model).split("/").pop()
-    );
-    return { model: preferred || models[0], models, error: "" };
-  } catch (error) {
-    return { model: "", models: [], error: error.message };
-  }
-}
-
-async function applyModelChoice(raw) {
-  let choice;
-  try { choice = JSON.parse(raw); } catch (error) { return; }
-  const settings = modelData?.settings || {};
-  const preset = choice.kind === "preset" ? (choice.extra || {}) : null;
-  let payload;
-  let label;
-  let discovered = null;
-
-  if (preset) {
-    label = preset.name;
-    if (preset.provider === "mock" || preset.provider === "offline") {
-      payload = { provider: preset.provider, model: "mock" };
-    } else if (/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])/i.test(preset.base_url || "")) {
-      payload = {
-        provider: "openai", base_url: preset.base_url,
-        model: preset.model, api_key: preset.api_key || "local",
-      };
-      discovered = await discoverModel(payload);
-      if (discovered.model) payload.model = discovered.model;
-    } else if (settings.api_key_set && sameUrl(settings.base_url, preset.base_url)) {
-      payload = { provider: "openai", base_url: preset.base_url, model: preset.model };
-      discovered = await discoverModel(payload);
-      if (discovered.model) payload.model = discovered.model;
-    } else {
-      toast(`${preset.name} 需要单独填 API Key，已打开设置页`, "bad");
-      closeModelMenu();
-      setTimeout(() => {
-        window.location.href = settingsUrl({ key: "preset", value: preset.id });
-      }, 500);
-      return;
-    }
-    if (discovered && !discovered.model) {
-      toast(`没能从 ${preset.name} 读到模型列表，请在设置页手动填写模型名`, "bad");
-      closeModelMenu();
-      setTimeout(() => {
-        window.location.href = settingsUrl({ key: "preset", value: preset.id });
-      }, 500);
-      return;
-    }
-  } else {
-    payload = { model: choice.value };
-    label = choice.value;
-  }
-
-  const button = Array.from($("mmList").querySelectorAll("[data-model]"))
-    .find((node) => node.dataset.model === raw);
-  if (button) button.disabled = true;
-  $("mmStatus").textContent = `正在切换到 ${label}…`;
-  try {
-    const { response, data } = await apiPost("/api/settings", payload);
-    if (!response.ok || !data.saved) throw new Error(data.error || "切换失败");
-    setModelLabel(data.model, data.provider, data.workspace);
-    rememberModel({ model: data.model, base_url: data.base_url, provider: data.provider });
-    try { localStorage.setItem("zgent-settings-rev", String(Date.now())); } catch (error) { /* ignore */ }
-    const note = discovered && discovered.model !== preset?.model
-      ? `（自动识别服务模型）` : "";
-    toast(`已切换到 ${data.model}${note}`, "good");
-    closeModelMenu();
-  } catch (error) {
-    $("mmStatus").textContent = error.message;
-    toast(error.message, "bad");
-    if (button) button.disabled = false;
-  }
-}
-
-function bindModelSwitch() {
-  $("modelTrigger").addEventListener("click", (event) => {
-    event.stopPropagation();
-    if (modelMenuOpen) closeModelMenu(); else openModelMenu();
-  });
-  $("mmClose").addEventListener("click", closeModelMenu);
-  $("mmSearch").addEventListener("input", renderModelList);
-  $("mmList").addEventListener("click", (event) => {
-    const row = event.target.closest("[data-model]");
-    if (row && !row.disabled) applyModelChoice(row.dataset.model);
-  });
-  document.addEventListener("pointerdown", (event) => {
-    if (modelMenuOpen && !$("modelSwitch").contains(event.target)) closeModelMenu();
-  });
-  document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && modelMenuOpen) {
-      closeModelMenu();
-      event.stopImmediatePropagation();
-    }
-  });
-}
-
-/* --------------------------------------------------------------- theme */
-function resolveTheme(value) {
-  if (value === "dark" || value === "light") return value;
-  return matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-}
-function applyTheme(theme, persist = true) {
-  document.documentElement.dataset.theme = theme;
-  if (persist) {
-    try { localStorage.setItem("zgent-theme", theme); } catch (error) { /* storage unavailable */ }
-  }
-}
-$("themeToggle").addEventListener("click", () => {
-  applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
-});
-window.addEventListener("storage", (event) => {
-  if (event.key === "zgent-theme") {
-    applyTheme(resolveTheme(event.newValue || "system"), false);
-  }
-  if (event.key === "zgent-settings-rev") {
-    Promise.all([
-      apiGet("/api/bootstrap"),
-      apiGet("/api/settings").catch(() => ({})),
-    ]).then(([data, settings]) => {
-      setModelLabel(data.model, settings.provider, data.workspace);
-    }).catch(() => {});
-  }
-});
-window.addEventListener("message", (event) => {
-  if (event.data?.type === "zgent-theme") {
-    applyTheme(resolveTheme(event.data.theme), false);
-  }
-});
-matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
-  let choice;
-  try { choice = localStorage.getItem("zgent-theme") || "system"; } catch (error) { choice = "system"; }
-  if (choice === "system") applyTheme(resolveTheme("system"), true);
-});
-
-bindModelSwitch();
-selectTab("plan");
-try {
-  const savedBench = localStorage.getItem("zgent.bench");
-  setBenchOpen(savedBench !== "closed" && window.innerWidth > 1180);
-} catch (error) {
-  setBenchOpen(window.innerWidth > 1180);
-}
-renderCalls();
-renderChecks();
-syncAcceptCount();
-boot();
-</script>
+<script src="/app-core.js"></script>
+<script src="/app-rail.js"></script>
+<script src="/app-composer.js"></script>
+<script src="/app-bench.js"></script>
+<script src="/app-boot.js"></script>
 <script>if("serviceWorker" in navigator){addEventListener("load",()=>navigator.serviceWorker.register("/sw.js").catch(()=>{}));}</script>
 </body>
 </html>

@@ -43,6 +43,29 @@ class Session:
         with self.path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(message.to_dict(), ensure_ascii=False) + "\n")
 
+    def rewrite(self, messages: list[Message]) -> None:
+        """整份重写会话文件。截断与编辑重发都要丢掉后半段，只能重写。"""
+        self.messages = list(messages)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self.path.with_suffix(".jsonl.tmp")
+        with temporary.open("w", encoding="utf-8") as fh:
+            for message in self.messages:
+                fh.write(json.dumps(message.to_dict(), ensure_ascii=False) + "\n")
+        temporary.replace(self.path)
+
+    def truncate(self, keep: int) -> int:
+        """只保留前 keep 条消息，返回实际保留条数。"""
+        count = max(0, min(int(keep), len(self.messages)))
+        self.rewrite(self.messages[:count])
+        return count
+
+    def fork(self, keep: int) -> "Session":
+        """从当前会话的前 keep 条消息分叉出一个新会话。"""
+        count = max(0, min(int(keep), len(self.messages)))
+        clone = Session.new(self.path.parent)
+        clone.rewrite(self.messages[:count])
+        return clone
+
     @property
     def title_path(self) -> Path:
         return self.path.with_suffix(".title")

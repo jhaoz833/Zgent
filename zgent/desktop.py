@@ -35,6 +35,10 @@ _MUTEX = None
 SELFTEST_PATHS: tuple[tuple[str, str], ...] = (
     ("index", "/"),
     ("app_css", "/app.css"),
+    ("app_core", "/app-core.js"),
+    ("app_composer", "/app-composer.js"),
+    ("app_boot", "/app-boot.js"),
+    ("workbench_css", "/workbench.css"),
     ("settings_page", "/settings"),
     ("api_bootstrap", "/api/bootstrap"),
     ("api_tools", "/api/tools"),

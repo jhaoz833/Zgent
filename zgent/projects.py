@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -169,6 +170,69 @@ class ProjectRegistry:
         for project in self.projects:
             if project.id == project_id:
                 project.last_opened_at = time.strftime("%Y-%m-%dT%H:%M:%S")
+        return True
+
+    def create(self, parent: Path, name: str) -> Project:
+        """在 parent 下创建名为 name 的目录，并登记为项目。"""
+        if not str(name or "").strip():
+            raise ValueError("项目名称不能为空")
+        parent = Path(parent).expanduser().resolve()
+        if not parent.is_dir():
+            raise NotADirectoryError(f"父目录不存在或不是目录：{parent}")
+        clean = sanitize_name(name)
+        target = (parent / clean).resolve()
+        if target.parent != parent:
+            raise ValueError("项目名称不能包含路径分隔符")
+        if target.exists():
+            if not target.is_dir():
+                raise ValueError(f"目标路径已被文件占用：{target}")
+            if any(target.iterdir()):
+                raise ValueError(f"目录已存在且非空：{target}")
+        target.mkdir(parents=True, exist_ok=True)
+        (target / ".zgent").mkdir(exist_ok=True)
+        return self.add(target, clean)
+
+    def rename(self, project_id: str, name: str) -> Project | None:
+        """只改显示名，不改路径，不改 id。"""
+        project = self.get(project_id)
+        if project is None:
+            return None
+        project.name = sanitize_name(name, project.name)
+        return project
+
+    def relocate(self, project_id: str, new_path: Path, migrate: bool = True) -> Project:
+        """把项目路径改到 new_path；id 随路径重新计算；可选复制旧 .zgent。"""
+        project = self.get(project_id)
+        if project is None:
+            raise KeyError(f"项目不存在：{project_id}")
+        new_path = Path(new_path).expanduser().resolve()
+        if not new_path.is_dir():
+            raise NotADirectoryError(f"新路径不存在或不是目录：{new_path}")
+        new_id = project_id_for(new_path)
+        if new_id != project_id and self.get(new_id) is not None:
+            raise ValueError("目标目录已经被其他项目占用")
+        old_id = project.id
+        if migrate:
+            old_state = Path(project.path) / ".zgent"
+            new_state = new_path / ".zgent"
+            if old_state.is_dir() and not new_state.exists():
+                shutil.copytree(old_state, new_state)
+        project.path = str(new_path)
+        project.id = new_id
+        if self.active_id == old_id:
+            self.active_id = new_id
+        return project
+
+    def purge_state(self, project_id: str) -> bool:
+        """只删除 <项目>/.zgent，不删除项目其他文件，也不改注册表。"""
+        project = self.get(project_id)
+        if project is None:
+            return False
+        state = Path(project.path) / ".zgent"
+        if state.name != ".zgent":
+            return False
+        if state.exists():
+            shutil.rmtree(state)
         return True
 
 

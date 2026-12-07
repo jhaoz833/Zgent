@@ -187,6 +187,12 @@ class OpenAICompatProvider:
                         choice = (event.get("choices") or [{}])[0]
                         delta = choice.get("delta") or {}
 
+                        # 推理模型（DeepSeek R1 一类）把思考过程放在 reasoning_content，
+                        # 有的服务叫 reasoning；都不认就当没有，不影响正文。
+                        reasoning = delta.get("reasoning_content") or delta.get("reasoning") or ""
+                        if reasoning:
+                            yield Chunk(reasoning=reasoning)
+
                         if delta.get("content"):
                             yield Chunk(text=delta["content"])
 

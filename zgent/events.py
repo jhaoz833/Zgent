@@ -8,6 +8,7 @@ from typing import Any
 EVENT_TYPES = (
     "turn_start",      # 一轮开始
     "text_delta",      # 模型文本增量
+    "reasoning_delta",  # 模型推理过程增量（服务返回 reasoning_content 时才有）
     "tool_call",       # 即将执行的工具调用
     "tool_result",     # 工具返回
     "approval_required",  # 需要用户批准才能执行

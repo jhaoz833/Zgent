@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
-from .config import Config
+from .config import Config, default_app_dir
 from .context import ContextBudget
 from .contracts import VerificationSpec
 from .events import Event
@@ -282,7 +282,9 @@ async def _main(argv: list[str] | None = None) -> int:
                         help="plan 只读调研出方案，act 可以写文件跑命令")
     args = parser.parse_args(argv)
 
-    config = Config.from_env(Path(__file__).resolve().parent.parent)
+    config = Config.from_env(
+        Path(__file__).resolve().parent.parent, default_app_dir()
+    )
     if args.provider:
         config.provider = args.provider
     if args.model:

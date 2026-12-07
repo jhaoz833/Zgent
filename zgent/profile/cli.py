@@ -3,8 +3,9 @@ from __future__ import annotations
 import argparse
 import sys
 from datetime import datetime
+from pathlib import Path
 
-from ..config import Config
+from ..config import Config, default_app_dir
 from .model import infer
 from .store import ProfileStore
 
@@ -73,7 +74,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--reset", action="store_true", help="清空全部信号与假设")
     args = parser.parse_args(argv)
 
-    config = Config.from_env()
+    config = Config.from_env(Path.cwd(), default_app_dir())
     store = ProfileStore(config.state_dir)
 
     if args.reset:

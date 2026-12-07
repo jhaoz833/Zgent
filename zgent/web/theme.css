@@ -8,17 +8,17 @@
   color-scheme: light;
 
   /* canvas */
-  --bg-0: #eef0f3;
-  --bg-1: #f7f8fa;
-  --bg-2: #f0f2f5;
+  --bg-0: #f1f2f4;
+  --bg-1: #fbfbfc;
+  --bg-2: #f4f5f7;
 
   /* raised surfaces */
   --surface-1: #ffffff;
-  --surface-2: #f6f7f9;
-  --surface-3: #eef0f3;
-  --surface-4: #e4e7ec;
+  --surface-2: #f7f8fa;
+  --surface-3: #f0f1f4;
+  --surface-4: #e6e8ec;
   /* recessed well: code, tool output, readouts */
-  --well: #f3f5f7;
+  --well: #f4f5f7;
 
   /* hairlines */
   --line-1: rgba(17, 24, 39, 0.08);
@@ -64,21 +64,22 @@
   --sky-soft: rgba(34, 115, 171, 0.09);
 
   /* planes */
-  --rail-bg: #f2f3f6;
-  --bench-bg: #f3f4f7;
-  --stage-bg: rgba(247, 248, 250, 0.9);
-  --bubble-bg: #ffffff;
+  --rail-bg: #ffffff;
+  --bench-bg: #ffffff;
+  --stage-bg: rgba(246, 247, 249, 0.94);
+  --bubble-bg: #f3f4f6;
   --bubble-ink: #171a20;
   --composer-bg: #ffffff;
-  --code-bg: #f3f5f7;
+  --code-bg: #f4f5f7;
   --code-ink: #2e3947;
   --glow: rgba(48, 86, 211, 0.04);
 
-  /* geometry — restrained radii, nothing bubbly */
+  /* geometry — generous on the big surfaces, restrained on the small ones */
   --r-1: 6px;
-  --r-2: 8px;
-  --r-3: 11px;
-  --r-4: 14px;
+  --r-2: 9px;
+  --r-3: 14px;
+  --r-4: 20px;
+  --r-5: 26px;
   --r-pill: 999px;
 
   /* type */
@@ -87,9 +88,9 @@
   --font-mono: "JetBrains Mono", "Cascadia Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
 
   /* elevation — flat and quiet; hairlines carry the structure */
-  --shadow-card: 0 1px 2px rgba(17, 24, 39, 0.05), 0 10px 28px -18px rgba(17, 24, 39, 0.16);
-  --shadow-panel: 0 1px 2px rgba(17, 24, 39, 0.04), 0 6px 18px -12px rgba(17, 24, 39, 0.10);
-  --shadow-pop: 0 16px 40px -16px rgba(17, 24, 39, 0.22), 0 0 0 1px var(--line-2);
+  --shadow-card: 0 1px 2px rgba(17, 24, 39, 0.04), 0 12px 32px -20px rgba(17, 24, 39, 0.14);
+  --shadow-panel: 0 1px 2px rgba(17, 24, 39, 0.04), 0 8px 20px -14px rgba(17, 24, 39, 0.10);
+  --shadow-pop: 0 18px 44px -18px rgba(17, 24, 39, 0.22), 0 0 0 1px var(--line-2);
   --shadow-key: 0 1px 2px rgba(17, 24, 39, 0.08);
   --focus: 0 0 0 3px rgba(48, 86, 211, 0.18);
 
@@ -151,12 +152,12 @@ html[data-theme="dark"] {
   --sky: #58aede;
   --sky-soft: rgba(88, 174, 222, 0.12);
 
-  --rail-bg: #0d0f12;
-  --bench-bg: #0d0f12;
+  --rail-bg: #0e1013;
+  --bench-bg: #0e1013;
   --stage-bg: rgba(14, 16, 19, 0.92);
-  --bubble-bg: #15181d;
+  --bubble-bg: #1a1e25;
   --bubble-ink: #e7eaef;
-  --composer-bg: #14171c;
+  --composer-bg: #15181d;
   --code-bg: #0c0e11;
   --code-ink: #ccd3dd;
   --glow: rgba(139, 163, 234, 0.05);

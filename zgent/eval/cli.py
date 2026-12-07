@@ -6,7 +6,7 @@ import sys
 import time
 from pathlib import Path
 
-from ..config import Config
+from ..config import Config, default_app_dir
 from ..providers.openai_compat import OpenAICompatProvider
 from ..tasks.code_scripted import CodeScriptedProvider, make_demo_repo
 from ..tasks.sandbox import SandboxUnavailable, resolve_sandbox
@@ -103,7 +103,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="额外打印 JSON 汇总")
     args = parser.parse_args(argv)
 
-    config = Config.from_env()
+    config = Config.from_env(Path.cwd(), default_app_dir())
     if args.provider:
         config.provider = args.provider
 

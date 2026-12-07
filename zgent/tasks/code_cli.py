@@ -6,7 +6,7 @@ import json
 import sys
 from pathlib import Path
 
-from ..config import Config
+from ..config import Config, default_app_dir
 from ..intent import analyze_intent, decide_clarification
 from ..profile import (
     ProfileStore,
@@ -224,7 +224,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    config = Config.from_env()
+    config = Config.from_env(Path.cwd(), default_app_dir())
     if args.provider:
         config.provider = args.provider
     store = TaskStore(config.state_dir)

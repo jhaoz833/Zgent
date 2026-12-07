@@ -143,6 +143,7 @@ class Agent:
         effort: str = DEFAULT_EFFORT,
         permission: str = DEFAULT_PERMISSION,
         run_mode: str = DEFAULT_RUN_MODE,
+        allowed_tools: list[str] | None = None,
     ) -> None:
         self.provider = provider
         self.tools = tools
@@ -166,6 +167,7 @@ class Agent:
         self.effort = normalize_effort(effort)
         self.permission = normalize_permission(permission)
         self.run_mode = normalize_run_mode(run_mode)
+        self.allowed_tools = allowed_tools
         self.context_budget = context_budget or ContextBudget()
         self._context = ContextManager(
             self.context_budget,
@@ -185,6 +187,7 @@ class Agent:
             effort=self.effort,
             permission=self.permission,
             run_mode=self.run_mode,
+            allowed_tools=self.allowed_tools,
         )
         try:
             spec.validate()
@@ -280,6 +283,8 @@ class Agent:
                 reported_usage: dict[str, int] | None = None
                 try:
                     async for chunk in self.provider.stream(messages, schemas):
+                        if chunk.reasoning:
+                            yield Event("reasoning_delta", {"text": chunk.reasoning})
                         if chunk.text:
                             text_parts.append(chunk.text)
                             yield Event("text_delta", {"text": chunk.text})

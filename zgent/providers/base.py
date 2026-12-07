@@ -15,6 +15,7 @@ class Chunk:
     """Provider 的流式输出单元：文本增量，或一个已完整的工具调用。"""
 
     text: str = ""
+    reasoning: str = ""
     tool_calls: list[ToolCall] = field(default_factory=list)
     finish_reason: str | None = None
     usage: dict[str, int] | None = None

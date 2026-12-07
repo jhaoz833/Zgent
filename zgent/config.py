@@ -10,6 +10,7 @@ from typing import Any
 SETTINGS_REL = Path(".zgent") / "settings.json"
 _SETTING_KEYS = (
     "provider",
+    "provider_id",
     "base_url",
     "model",
     "api_key",
@@ -21,6 +22,10 @@ _SETTING_KEYS = (
     "include_usage",
     "send_reasoning_effort",
     "work_in_project",
+    "default_effort",
+    "default_permission",
+    "default_run_mode",
+    "default_web",
 )
 
 
@@ -142,7 +147,7 @@ def _coerce(key: str, value: Any) -> Any:
         return float(value)
     if key in {"max_steps", "max_tokens", "context_tokens"}:
         return int(value) if value is not None else None
-    if key in {"include_usage", "send_reasoning_effort", "work_in_project"}:
+    if key in {"include_usage", "send_reasoning_effort", "work_in_project", "default_web"}:
         if isinstance(value, bool):
             return value
         return str(value).strip().lower() in {"1", "true", "yes", "on"}
@@ -158,12 +163,89 @@ def mask_secret(secret: str) -> str:
     return f"{secret[:3]}{'*' * min(12, len(secret) - 6)}{secret[-3:]}"
 
 
+def app_settings_path(app_dir: Path) -> Path:
+    """应用级服务库文件：所有项目共用的模型服务清单。"""
+    return Path(app_dir) / "settings.json"
+
+
+def read_app_settings(app_dir: Path) -> dict[str, Any]:
+    """读应用级服务库；文件缺失或损坏时返回空库结构。"""
+    empty: dict[str, Any] = {"version": 1, "providers": [], "default_provider_id": ""}
+    path = app_settings_path(app_dir)
+    if not path.exists():
+        return empty
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return empty
+    if not isinstance(data, dict):
+        return empty
+    providers: list[dict[str, Any]] = []
+    for item in data.get("providers") or []:
+        if not isinstance(item, dict):
+            continue
+        pid = str(item.get("id") or "").strip()
+        if not pid:
+            continue
+        providers.append({
+            "id": pid,
+            "name": str(item.get("name") or pid),
+            "provider": str(item.get("provider") or "openai"),
+            "base_url": str(item.get("base_url") or ""),
+            "api_key": str(item.get("api_key") or ""),
+        })
+    default_id = str(data.get("default_provider_id") or "")
+    if default_id and not any(item["id"] == default_id for item in providers):
+        default_id = ""
+    return {"version": 1, "providers": providers, "default_provider_id": default_id}
+
+
+def write_app_settings(app_dir: Path, data: dict[str, Any]) -> Path:
+    path = app_settings_path(app_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "version": 1,
+        "providers": data.get("providers") or [],
+        "default_provider_id": str(data.get("default_provider_id") or ""),
+    }
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def resolve_provider(app_dir: Path, provider_id: str) -> dict[str, Any] | None:
+    """按 id 在服务库里找服务；找不到返回 None。"""
+    if not provider_id:
+        return None
+    for item in read_app_settings(app_dir)["providers"]:
+        if item["id"] == provider_id:
+            return item
+    return None
+
+
+def apply_provider_profile(config: "Config") -> "Config":
+    """provider_id 非空且能在服务库里找到时，用库中条目覆盖 base_url / api_key。
+
+    项目自己的 model 仍然优先（服务库不存 model）。
+    """
+    if not config.provider_id:
+        return config
+    profile = resolve_provider(config.app_state_dir, config.provider_id)
+    if not profile:
+        return config
+    if profile.get("base_url"):
+        config.base_url = str(profile["base_url"])
+    config.api_key = str(profile.get("api_key") or "")
+    return config
+
+
 @dataclass
 class Config:
     model: str = "local-model"
     base_url: str = "http://localhost:1234/v1"
     api_key: str = "lm-studio"
     provider: str = "openai"
+    # 应用级服务库里的条目引用：非空时 base_url / api_key 以库中条目为准。
+    provider_id: str = ""
     temperature: float = 0.7
     max_steps: int = 12
     max_tokens: int | None = None
@@ -179,6 +261,11 @@ class Config:
     # 而不是只写 .zgent/workspace 沙箱。按项目手动开启；.zgent/ 状态目录
     # 始终受写保护，路径守卫防止逃出项目根。默认关，保持“不污染仓库”。
     work_in_project: bool = False
+    # 项目默认档位 / 权限 / 运行模式 / 联网开关：设置页保存，前端按项目读取。
+    default_effort: str = "medium"
+    default_permission: str = "smart"
+    default_run_mode: str = "act"
+    default_web: bool = True
     # 当前项目目录：会话、记忆、配置、Agent 沙箱都挂在它下面。
     workspace: Path = field(default_factory=Path.cwd)
     # 应用级状态根：项目注册表放在这里，不随项目切换而移动。
@@ -213,7 +300,7 @@ class Config:
                     setattr(config, key, _coerce(key, data[key]))
                 except (TypeError, ValueError):
                     continue
-        return config
+        return apply_provider_profile(config)
 
     def for_project(self, project_dir: Path) -> "Config":
         """派生一个指向别的项目的配置。
@@ -228,6 +315,7 @@ class Config:
         if derived.settings_path.exists():
             return derived
         derived.provider = self.provider
+        derived.provider_id = self.provider_id
         derived.base_url = self.base_url
         derived.model = self.model
         derived.api_key = self.api_key
@@ -238,7 +326,11 @@ class Config:
         derived.context_tokens = self.context_tokens
         derived.include_usage = self.include_usage
         derived.send_reasoning_effort = self.send_reasoning_effort
-        return derived
+        derived.default_effort = self.default_effort
+        derived.default_permission = self.default_permission
+        derived.default_run_mode = self.default_run_mode
+        derived.default_web = self.default_web
+        return apply_provider_profile(derived)
 
     @staticmethod
     def read_settings(workspace: Path | None = None) -> dict[str, Any]:

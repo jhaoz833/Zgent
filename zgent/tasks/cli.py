@@ -4,8 +4,9 @@ import argparse
 import asyncio
 import json
 import sys
+from pathlib import Path
 
-from ..config import Config
+from ..config import Config, default_app_dir
 from ..providers.openai_compat import OpenAICompatProvider
 from ..tools.builtin import build_tools
 from ..tools.search import register_search
@@ -122,7 +123,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-repairs", type=int, default=1, help="验收失败后的最大修复次数")
     args = parser.parse_args(argv)
 
-    config = Config.from_env()
+    config = Config.from_env(Path.cwd(), default_app_dir())
     if args.provider:
         config.provider = args.provider
     store = TaskStore(config.state_dir)

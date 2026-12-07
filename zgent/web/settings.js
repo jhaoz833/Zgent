@@ -7,6 +7,9 @@ const state = {
   data: null,
   base: null,
   presets: [],
+  providers: [],
+  selectedProviderId: "",
+  dataStats: null,
   selectedPreset: "",
   toastTimer: 0,
   presetToken: 0,
@@ -48,6 +51,7 @@ function toast(message, tone = "") {
 function formValues() {
   return {
     provider: $("provider").value,
+    provider_id: state.selectedProviderId,
     base_url: $("baseUrl").value.trim(),
     model: $("model").value.trim(),
     api_key: $("apiKey").value,
@@ -59,6 +63,10 @@ function formValues() {
     include_usage: $("includeUsage").checked,
     send_reasoning_effort: $("sendReasoningEffort").checked,
     work_in_project: $("workInProject").checked,
+    default_effort: $("defaultEffort").value || "medium",
+    default_permission: $("defaultPermission").value || "smart",
+    default_run_mode: $("defaultRunMode").value || "act",
+    default_web: $("defaultWeb").checked,
   };
 }
 
@@ -67,7 +75,10 @@ function comparable(values) {
 }
 
 function markDirty() {
-  const dirty = state.base ? comparable(formValues()) !== state.base : false;
+  const settingsDirty = state.base ? comparable(formValues()) !== state.base : false;
+  const originalName = state.data?.project?.name || "";
+  const nameDirty = Boolean(state.data?.project?.id) && $("projectName").value.trim() !== originalName;
+  const dirty = settingsDirty || nameDirty;
   $("dirtyHint").textContent = dirty ? "有未保存的改动" : "所有改动已保存";
   $("dirtyHint").classList.toggle("dirty", dirty);
   $("saveButton").disabled = !dirty;
@@ -75,16 +86,24 @@ function markDirty() {
   return dirty;
 }
 
+function clearProviderSelection() {
+  if (!state.selectedProviderId) return;
+  state.selectedProviderId = "";
+  renderProviders();
+}
+
 function bindDirty() {
-  document.querySelectorAll("#model input, #model select, #runtime input").forEach((el) => {
+  document.querySelectorAll("#model input, #model select, #runtime input, #project input, #project select").forEach((el) => {
     el.addEventListener("input", () => {
       if (el === $("temperature")) $("tempValue").textContent = Number(el.value).toFixed(2);
+      if (el.id === "baseUrl" || el.id === "provider") clearProviderSelection();
       if (el.id !== "apiKey") state.selectedPreset = matchPreset();
       renderPresets();
       clearTest();
       markDirty();
     });
     el.addEventListener("change", () => {
+      if (el.id === "baseUrl" || el.id === "provider") clearProviderSelection();
       if (el.id !== "apiKey") state.selectedPreset = matchPreset();
       renderPresets();
       markDirty();
@@ -145,6 +164,9 @@ async function applyPreset(id) {
   const preset = state.presets.find((p) => p.id === id);
   if (!preset) return;
   const token = ++state.presetToken;
+  // 预设代表一份独立的直连配置，必须解除“我的服务”引用，
+  // 否则保存时后端仍会用旧服务覆盖刚选中的地址与密钥。
+  clearProviderSelection();
   state.selectedPreset = id;
   $("provider").value = preset.provider;
   $("baseUrl").value = preset.base_url;
@@ -205,6 +227,197 @@ function escapeHtml(text) {
   }[ch]));
 }
 
+/* 模式选项来自 /api/modes：value 做选项值，label 做显示文本。 */
+function fillSelect(select, items, selected) {
+  if (!select) return;
+  select.innerHTML = (items || []).map((item) =>
+    `<option value="${escapeHtml(item.value)}">${escapeHtml(item.label)}</option>`).join("");
+  if (selected) select.value = selected;
+}
+
+async function loadModeOptions() {
+  try {
+    const response = await fetch(projectUrl("/api/modes"));
+    if (!response.ok) return;
+    const data = await response.json();
+    fillSelect($("defaultEffort"), data.efforts, data.defaults?.effort);
+    fillSelect($("defaultPermission"), data.permissions, data.defaults?.permission);
+    fillSelect($("defaultRunMode"), data.run_modes, data.defaults?.run_mode);
+  } catch (error) { /* 选项加载失败时保持为空，保存时后端有兜底默认值 */ }
+}
+
+/* ------------------------------------------------- 我的服务（应用级服务库） */
+function renderProviders() {
+  const box = $("providerList");
+  if (!box) return;
+  if (!state.providers.length) {
+    box.innerHTML = `<p class="help">还没有保存的服务。配置好模型后，点「保存当前配置为服务」即可存下来。</p>`;
+    return;
+  }
+  box.innerHTML = state.providers.map((item) => `
+    <div class="provider-item${state.selectedProviderId === item.id ? " on" : ""}" data-id="${escapeHtml(item.id)}">
+      <span class="provider-meta">
+        <span class="provider-name">${escapeHtml(item.name)}</span>
+        <span class="provider-note">${escapeHtml(item.base_url || item.provider)}${item.api_key_set ? ` · ${escapeHtml(item.api_key_hint)}` : " · 未设置密钥"}</span>
+      </span>
+      <button class="btn ghost" type="button" data-act="select">选择</button>
+      <button class="btn ghost danger" type="button" data-act="delete">删除</button>
+    </div>`).join("");
+}
+
+async function loadProviders() {
+  try {
+    const response = await fetch("/api/providers");
+    if (!response.ok) return;
+    const data = await response.json();
+    state.providers = data.providers || [];
+    renderProviders();
+  } catch (error) { /* 服务列表加载失败不影响页面其他部分 */ }
+}
+
+function bindProviderActions() {
+  const list = $("providerList");
+  if (list) {
+    list.addEventListener("click", (event) => {
+      const row = event.target.closest(".provider-item");
+      if (!row) return;
+      const id = row.dataset.id;
+      const act = event.target.closest("[data-act]")?.dataset.act;
+      if (act === "select") {
+        const item = (state.providers || []).find((provider) => provider.id === id);
+        state.selectedProviderId = id;
+        state.selectedPreset = "";
+        if (item) {
+          $("provider").value = item.provider || "openai";
+          $("baseUrl").value = item.base_url || "";
+          const isMock = item.provider === "mock" || item.provider === "offline";
+          $("baseUrl").disabled = isMock;
+          $("model").disabled = isMock;
+        }
+        renderProviders();
+        renderPresets();
+        clearTest();
+        markDirty();
+      } else if (act === "delete") {
+        deleteProvider(id);
+      }
+    });
+  }
+  const saveButton = $("saveAsProvider");
+  if (saveButton) saveButton.addEventListener("click", saveCurrentAsProvider);
+}
+
+async function deleteProvider(id) {
+  if (!window.confirm("删除这个服务？引用它的项目会回到自己保存的配置。")) return;
+  try {
+    const response = await fetch(`/api/providers/${encodeURIComponent(id)}`, { method: "DELETE" });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "删除失败");
+    state.providers = data.providers || [];
+    if (state.selectedProviderId === id) state.selectedProviderId = "";
+    renderProviders();
+    markDirty();
+    toast("服务已删除", "ok");
+  } catch (error) {
+    toast(`删除失败：${error.message}`, "bad");
+  }
+}
+
+async function saveCurrentAsProvider() {
+  const values = formValues();
+  const name = (window.prompt("服务名称", values.model || "我的服务") || "").trim();
+  if (!name) return;
+  try {
+    const response = await fetch("/api/providers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name,
+        provider: values.provider,
+        base_url: values.base_url,
+        api_key: $("apiKey").value,
+        // 输入框为了安全不会回填已保存的密钥；留空时让后端沿用当前项目密钥。
+        use_current_key: !$("apiKey").value,
+      }),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "保存失败");
+    state.providers = data.providers || [];
+    if (data.saved) state.selectedProviderId = data.saved;
+    renderProviders();
+    markDirty();
+    toast("已保存为服务；点「保存设置」应用到当前项目", "ok");
+  } catch (error) {
+    toast(`保存失败：${error.message}`, "bad");
+  }
+}
+
+/* ------------------------------------------------- 数据与日志统计 */
+const DATA_LABELS = { sessions: "会话记录", memory: "记忆库", workspace: "Agent 沙箱", tasks: "任务清单" };
+
+function formatBytes(bytes) {
+  const value = Number(bytes) || 0;
+  if (value < 1024) return `${value} B`;
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+  return `${(value / 1024 / 1024).toFixed(1)} MB`;
+}
+
+async function loadDataStats() {
+  try {
+    const response = await fetch(projectUrl("/api/data/stats"));
+    if (!response.ok) return;
+    const data = await response.json();
+    state.dataStats = data;
+    renderDataStats(data);
+  } catch (error) { /* 统计加载失败不影响页面其他部分 */ }
+}
+
+function renderDataStats(data) {
+  const box = $("dataStats");
+  if (!box) return;
+  box.innerHTML = Object.keys(DATA_LABELS).map((key) => {
+    const item = data[key] || { count: 0, bytes: 0 };
+    return `
+      <div class="provider-item">
+        <span class="provider-meta">
+          <span class="provider-name">${DATA_LABELS[key]}</span>
+          <span class="provider-note">${item.count} 个文件 · ${formatBytes(item.bytes)}</span>
+        </span>
+        <button class="btn ghost danger" type="button" data-clean="${key}">清理</button>
+      </div>`;
+  }).join("");
+  const hint = $("dataDirHint");
+  if (hint && data.logs?.path) hint.textContent = `日志文件：${data.logs.path}（手动打开这个路径即可查看）`;
+}
+
+function bindDataActions() {
+  const box = $("dataStats");
+  if (box) {
+    box.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-clean]");
+      if (button) cleanData([button.dataset.clean]);
+    });
+  }
+}
+
+async function cleanData(targets) {
+  const label = targets.map((key) => DATA_LABELS[key] || key).join("、");
+  if (!window.confirm(`确定清理${label}？此操作不可恢复。`)) return;
+  try {
+    const response = await fetch("/api/data/clean", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(projectBody({ targets, confirm: true })),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "清理失败");
+    toast("已清理", "ok");
+    loadDataStats();
+  } catch (error) {
+    toast(`清理失败：${error.message}`, "bad");
+  }
+}
+
 /* ------------------------------------------------------------ connection test */
 function clearTest() {
   $("testResult").hidden = true;
@@ -255,6 +468,18 @@ async function saveSettings() {
     topButton.textContent = "保存中…";
   }
   try {
+    // 项目名变了就先 PATCH 保存名字，再 POST 保存设置。
+    const project = state.data?.project || {};
+    const newName = $("projectName").value.trim();
+    if (project.id && newName && newName !== (project.name || "")) {
+      const renameResponse = await fetch(`/api/projects/${encodeURIComponent(project.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: newName }),
+      });
+      const renameData = await renameResponse.json();
+      if (!renameResponse.ok) throw new Error(renameData.error || "项目名保存失败");
+    }
     const response = await fetch("/api/settings", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -274,8 +499,20 @@ async function saveSettings() {
     state.data = data;
     state.base = comparable(formValues());
     $("apiKey").value = "";
+    if (data.project) {
+      $("projectName").value = data.project.name || "";
+      $("projectPath").value = data.project.path || data.workspace || "";
+    }
     renderStatus(data);
     markDirty();
+    // 默认值保存后，清掉对话页为该项目缓存的模式偏好，
+    // 下次打开对话页才会用新默认值。
+    try {
+      const projectId = currentProject() || "default";
+      ["effort", "permission", "runMode", "web"].forEach((name) => {
+        localStorage.removeItem(`zgent.${name}.${projectId}`);
+      });
+    } catch (error) { /* ignore */ }
     try { localStorage.setItem("zgent-settings-rev", String(Date.now())); } catch (error) { /* ignore */ }
     toast("已保存，新配置立即生效", "ok");
   } catch (error) {
@@ -375,6 +612,15 @@ function fillForm(data) {
   $("includeUsage").checked = Boolean(data.include_usage);
   $("sendReasoningEffort").checked = Boolean(data.send_reasoning_effort);
   $("workInProject").checked = Boolean(data.work_in_project);
+  $("defaultEffort").value = data.default_effort || "medium";
+  $("defaultPermission").value = data.default_permission || "smart";
+  $("defaultRunMode").value = data.default_run_mode || "act";
+  $("defaultWeb").checked = data.default_web !== false;
+  const project = data.project || {};
+  $("projectName").value = project.name || "";
+  $("projectPath").value = project.path || data.workspace || "";
+  state.selectedProviderId = data.provider_id || "";
+  renderProviders();
   const isMock = data.provider === "mock" || data.provider === "offline";
   $("baseUrl").disabled = isMock;
   $("model").disabled = isMock;
@@ -474,8 +720,13 @@ async function boot() {
     if (choice === "system") setTheme("system", false);
   });
   trackSection();
+  bindProviderActions();
+  bindDataActions();
+  await loadProviders();
+  await loadDataStats();
 
   try {
+    await loadModeOptions();
     const response = await fetch(projectUrl("/api/settings"));
     if (!response.ok) throw new Error("无法读取配置");
     const data = await response.json();

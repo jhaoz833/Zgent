@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import json
 import os
 import re
@@ -18,7 +19,16 @@ from urllib.parse import parse_qs
 
 import httpx
 
-from .config import PROVIDER_PRESETS, Config, default_app_dir, mask_secret
+from .config import (
+    PROVIDER_PRESETS,
+    Config,
+    apply_provider_profile,
+    default_app_dir,
+    mask_secret,
+    read_app_settings,
+    resolve_provider,
+    write_app_settings,
+)
 from .context import ContextBudget
 from .events import Event
 from .loop import Agent, build_system_prompt
@@ -65,6 +75,10 @@ APP_NAV_CSS = WEB_DIR / "app-nav.css"
 SETTINGS_FILE = WEB_DIR / "settings.html"
 SETTINGS_CSS = WEB_DIR / "settings.css"
 SETTINGS_JS = WEB_DIR / "settings.js"
+APP_SCRIPTS = {
+    f"/{name}": WEB_DIR / name
+    for name in ("app-core.js", "app-rail.js", "app-composer.js", "app-bench.js", "app-boot.js")
+}
 MANIFEST_FILE = WEB_DIR / "manifest.webmanifest"
 SERVICE_WORKER = WEB_DIR / "sw.js"
 ICON_SVG = WEB_DIR / "icon.svg"
@@ -74,6 +88,19 @@ ICON_512 = WEB_DIR / "icon-512.png"
 APPROVAL_TIMEOUT = 180.0
 MAX_TREE_ENTRIES = 800
 MAX_PREVIEW_BYTES = 256 * 1024
+MAX_UPLOAD_BYTES = 400 * 1024
+# 数据清理只允许动 .zgent/ 下这四个运行时目录，其余一律拒绝。
+_DATA_CLEAN_TARGETS = ("sessions", "memory", "workspace", "tasks")
+WEB_TOOLS = {"web_search", "fetch"}
+
+
+def _visible_messages(session: Session) -> list[dict[str, Any]]:
+    """前端要渲染的消息，带上它在会话文件里的位置，截断与分叉都按这个位置算。"""
+    return [
+        {"role": message.role, "content": message.content, "index": index}
+        for index, message in enumerate(session.messages)
+        if message.role in {"user", "assistant"} and message.content.strip()
+    ]
 
 
 
@@ -175,6 +202,7 @@ class AppState:
         config = self.config
         return {
             "provider": config.provider,
+            "provider_id": config.provider_id,
             "base_url": config.base_url,
             "model": config.model,
             "api_key_set": bool(config.api_key),
@@ -187,6 +215,11 @@ class AppState:
             "include_usage": config.include_usage,
             "send_reasoning_effort": config.send_reasoning_effort,
             "work_in_project": config.work_in_project,
+            "project": self.project.to_dict() if self.project else {},
+            "default_effort": config.default_effort,
+            "default_permission": config.default_permission,
+            "default_run_mode": config.default_run_mode,
+            "default_web": config.default_web,
             "work_root": str(self.work_root),
             "workspace": str(config.workspace),
             "source": config.settings_source,
@@ -375,6 +408,55 @@ class ProjectManager:
         self.registry.save()
         return project.to_dict()
 
+    def create(self, parent: Path, name: str) -> dict[str, Any]:
+        """在 parent 下新建项目目录并登记；配置沿用当前项目。"""
+        current = self.state()
+        project = self.registry.create(parent, name)
+        if project.id not in self._states:
+            target_settings = Path(project.path) / ".zgent" / "settings.json"
+            source_settings = current.config.settings_path
+            if not target_settings.exists() and source_settings.exists():
+                try:
+                    target_settings.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(source_settings, target_settings)
+                except OSError:
+                    pass
+        self.registry.save()
+        return project.to_dict()
+
+    def update(self, project_id: str, name: str = "", path: str = "") -> dict[str, Any]:
+        """改名或重定位；两个字段都为空时报错。"""
+        project = self.registry.get(project_id)
+        if project is None:
+            raise KeyError(f"项目不存在：{project_id}")
+        new_name = str(name or "").strip()
+        new_path = str(path or "").strip()
+        if not new_name and not new_path:
+            raise ValueError("没有要更新的字段")
+        old_id = project.id
+        if new_name:
+            self.registry.rename(old_id, new_name)
+        if new_path:
+            cached = self._states.get(old_id)
+            if cached is not None and cached.running:
+                raise RuntimeError("项目有任务正在运行，不能重新定位")
+            target = Path(new_path).expanduser().resolve()
+            if str(target) != project.path:
+                self.registry.relocate(old_id, target)
+                self._states.pop(old_id, None)
+        self.registry.save()
+        return project.to_dict()
+
+    def purge(self, project_id: str) -> bool:
+        """先删项目的 .zgent 运行时数据，再从注册表摘掉；源码不动。"""
+        cached = self._states.get(project_id)
+        if cached is not None and cached.running:
+            raise RuntimeError("项目有任务正在运行，不能清理运行时数据")
+        if not self.registry.purge_state(project_id):
+            return False
+        # 复用 remove：它会把状态缓存一并清掉，并把注册表落盘。
+        return self.remove(project_id)
+
     def remove(self, project_id: str) -> bool:
         removed = self.registry.remove(project_id)
         if removed:
@@ -387,6 +469,23 @@ class ProjectManager:
             return self.state()
         self.registry.save()
         return self.state(project_id)
+
+
+def _dir_stats(path: Path) -> dict[str, Any]:
+    """统计目录里的文件数与总字节数；目录不存在时返回全零。"""
+    if not path.is_dir():
+        return {"count": 0, "bytes": 0}
+    count = 0
+    total = 0
+    for item in path.rglob("*"):
+        if not item.is_file():
+            continue
+        count += 1
+        try:
+            total += item.stat().st_size
+        except OSError:
+            pass
+    return {"count": count, "bytes": total}
 
 
 class ZgentServer(ThreadingHTTPServer):
@@ -416,11 +515,7 @@ class ZgentServer(ThreadingHTTPServer):
         # 统一按 session.id 可寻址：首次启动走 "main" 时也能被后续 /api/chat 接上。
         with state.lock:
             state.sessions[session.id] = session
-        history = [
-            {"role": message.role, "content": message.content}
-            for message in session.messages
-            if message.role in {"user", "assistant"} and message.content.strip()
-        ]
+        history = _visible_messages(session)
         todos = state.todos_for(session.id)
         return {
             "model": state.model_label,
@@ -438,6 +533,12 @@ class ZgentServer(ThreadingHTTPServer):
             "usage": state.usage.get(session.id),
             "context_tokens": state.config.context_tokens,
             "provider": state.config.provider,
+            "defaults": {
+                "effort": state.config.default_effort,
+                "permission": state.config.default_permission,
+                "run_mode": state.config.default_run_mode,
+                "web": state.config.default_web,
+            },
             "skills": [
                 {"name": skill.name, "description": skill.description}
                 for skill in state.skills.values()
@@ -500,6 +601,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send_file(SETTINGS_CSS)
         elif route == "/settings.js":
             self._send_file(SETTINGS_JS)
+        elif route in APP_SCRIPTS:
+            self._send_file(APP_SCRIPTS[route])
         elif route == "/manifest.webmanifest":
             self._send_file(MANIFEST_FILE)
         elif route == "/sw.js":
@@ -514,6 +617,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(state.settings_payload())
         elif route == "/api/projects":
             self._send_json(self.server.projects.payload())
+        elif route == "/api/providers":
+            self._send_json(self._providers_payload())
+        elif route == "/api/data/stats":
+            self._send_json(self._data_stats(state))
         elif route == "/api/modes":
             self._send_json({
                 "efforts": [
@@ -529,9 +636,10 @@ class Handler(BaseHTTPRequestHandler):
                     for value in RUN_MODES
                 ],
                 "defaults": {
-                    "effort": DEFAULT_EFFORT,
-                    "permission": DEFAULT_PERMISSION,
-                    "run_mode": DEFAULT_RUN_MODE,
+                    "effort": state.config.default_effort,
+                    "permission": state.config.default_permission,
+                    "run_mode": state.config.default_run_mode,
+                    "web": state.config.default_web,
                 },
             })
         elif route == "/api/bootstrap":
@@ -564,11 +672,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json({
                     "session": session.id,
                     "todos": todos.to_dict() if todos.items else None,
-                    "messages": [
-                        {"role": message.role, "content": message.content}
-                        for message in session.messages
-                        if message.role in {"user", "assistant"} and message.content.strip()
-                    ],
+                    "messages": _visible_messages(session),
                 })
         elif route == "/api/files":
             self._send_json({
@@ -639,7 +743,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json({"error": "项目不存在"}, 404)
             else:
                 self._send_json({"removed": match.group(1), **self.server.projects.payload()})
-        elif (match := re.fullmatch(r"/api/sessions/([^/]+)/(title|delete)", route)):
+        elif (match := re.fullmatch(r"/api/sessions/([^/]+)/(title|delete|truncate|fork)", route)):
             session_id, action = match.group(1), match.group(2)
             if action == "title":
                 title = str(payload.get("title") or "").strip()
@@ -647,17 +751,27 @@ class Handler(BaseHTTPRequestHandler):
                     self._send_json({"error": "会话不存在"}, 404)
                 else:
                     self._send_json({"session": session_id, "title": " ".join(title.split())[:60]})
+            elif action == "truncate":
+                self._truncate_session(session_id, payload, state)
+            elif action == "fork":
+                self._fork_session(session_id, payload, state)
             elif not state.delete_session(session_id):
                 self._send_json({"error": "会话不存在"}, 404)
             else:
                 state.todos.pop(session_id, None)
                 self._send_json({"deleted": session_id})
+        elif route == "/api/upload":
+            self._upload(payload, state)
         elif (match := re.fullmatch(r"/api/approvals/([0-9a-f]{6,32})", route)):
             self._resolve_approval(match.group(1), bool(payload.get("approved")), state)
         elif route == "/api/chat":
             self._chat(payload)
         elif route == "/api/cancel":
             self._cancel_run(payload)
+        elif route == "/api/providers":
+            self._save_provider(payload, state)
+        elif route == "/api/data/clean":
+            self._clean_data(payload, state)
         elif route == "/api/settings":
             self._save_settings(payload)
         elif route == "/api/settings/test":
@@ -670,19 +784,91 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({"error": "not found"}, 404)
 
     def do_DELETE(self) -> None:
-        """只支持一件事：把项目从注册表里摘掉（不删用户目录里的任何文件）。"""
+        """把项目从注册表里摘掉；purge=1 时先删掉它的 .zgent 运行时数据。
+
+        项目源码目录永远不删。
+        """
+        route, _, query = self.path.partition("?")
+        provider = re.fullmatch(r"/api/providers/([^/]+)", route)
+        if provider:
+            self._delete_provider(provider.group(1))
+            return
+        params = parse_qs(query)
+        purge = (params.get("purge") or [""])[0].strip().lower() in {"1", "true", "yes"}
+        match = re.fullmatch(r"/api/projects/([0-9a-f]{6,32})", route)
+        if not match:
+            self._send_json({"error": "not found"}, 404)
+            return
+        project_id = match.group(1)
+        if purge:
+            try:
+                if not self.server.projects.purge(project_id):
+                    self._send_json({"error": "项目不存在"}, 404)
+                    return
+            except RuntimeError as exc:
+                self._send_json({"error": str(exc)}, 409)
+                return
+            except OSError as exc:
+                self._send_json({"error": f"清理失败：{exc}"}, 500)
+                return
+            self._send_json({"removed": project_id, "purged": True, **self.server.projects.payload()})
+            return
+        if not self.server.projects.remove(project_id):
+            self._send_json({"error": "项目不存在"}, 404)
+            return
+        self._send_json({"removed": project_id, "purged": False, **self.server.projects.payload()})
+
+    def do_PATCH(self) -> None:
+        """只支持一件事：改 /api/projects/{id} 的名字或路径。"""
         route = self.path.split("?", 1)[0]
         match = re.fullmatch(r"/api/projects/([0-9a-f]{6,32})", route)
         if not match:
             self._send_json({"error": "not found"}, 404)
             return
-        if not self.server.projects.remove(match.group(1)):
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b"{}"
+        try:
+            payload = json.loads(raw or b"{}")
+        except json.JSONDecodeError:
+            self._send_json({"error": "bad json"}, 400)
+            return
+        if not isinstance(payload, dict):
+            self._send_json({"error": "bad payload"}, 400)
+            return
+        try:
+            project = self.server.projects.update(
+                match.group(1),
+                name=str(payload.get("name") or ""),
+                path=str(payload.get("path") or ""),
+            )
+        except KeyError:
             self._send_json({"error": "项目不存在"}, 404)
             return
-        self._send_json({"removed": match.group(1), **self.server.projects.payload()})
+        except RuntimeError as exc:
+            self._send_json({"error": str(exc)}, 409)
+            return
+        except (ValueError, NotADirectoryError) as exc:
+            self._send_json({"error": str(exc)}, 400)
+            return
+        self._send_json({"project": project, **self.server.projects.payload()})
 
     def _add_project(self, payload: dict[str, Any]) -> None:
-        """登记一个新项目。"""
+        """登记一个新项目：attach 已有目录（默认），或 create 新建目录。"""
+        mode = str(payload.get("mode") or "attach").strip().lower()
+        if mode == "create":
+            raw_parent = str(payload.get("parent") or "").strip()
+            if not raw_parent:
+                self._send_json({"error": "缺少父目录"}, 400)
+                return
+            try:
+                project = self.server.projects.create(
+                    Path(raw_parent).expanduser(), str(payload.get("name") or "")
+                )
+            except (ValueError, NotADirectoryError) as exc:
+                self._send_json({"error": str(exc)}, 400)
+                return
+            self._send_json({"project": project, **self.server.projects.payload()})
+            return
         raw_path = str(payload.get("path") or "").strip()
         if not raw_path:
             self._send_json({"error": "缺少项目路径"}, 400)
@@ -726,6 +912,85 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json({"id": approval_id, "approved": approved})
 
 
+    def _truncate_session(self, session_id: str, payload: dict[str, Any], state: AppState) -> None:
+        """只保留前 keep 条消息：重新生成与编辑重发都要先丢掉后半段。"""
+        session = state.load_session(session_id)
+        if session is None:
+            self._send_json({"error": "会话不存在"}, 404)
+            return
+        try:
+            keep = int(payload.get("keep", 0))
+        except (TypeError, ValueError):
+            self._send_json({"error": "keep 必须是整数"}, 400)
+            return
+        kept = session.truncate(keep)
+        self._send_json({
+            "session": session.id,
+            "kept": kept,
+            "messages": _visible_messages(session),
+        })
+
+    def _fork_session(self, session_id: str, payload: dict[str, Any], state: AppState) -> None:
+        """从某条消息分叉出新会话：原会话不动，探索另一条路时不污染已有上下文。"""
+        session = state.load_session(session_id)
+        if session is None:
+            self._send_json({"error": "会话不存在"}, 404)
+            return
+        try:
+            keep = int(payload.get("keep", len(session.messages)))
+        except (TypeError, ValueError):
+            self._send_json({"error": "keep 必须是整数"}, 400)
+            return
+        clone = session.fork(keep)
+        with state.lock:
+            state.sessions[clone.id] = clone
+        self._send_json({
+            "session": clone.id,
+            "messages": _visible_messages(clone),
+        })
+
+    def _upload(self, payload: dict[str, Any], state: AppState) -> None:
+        """把附件写进 Agent 沙箱，路径按当前工作根换算，Agent 可直接 read_file。"""
+        name = str(payload.get("name") or "").strip()
+        raw = payload.get("content_base64")
+        if not name or not isinstance(raw, str):
+            self._send_json({"error": "缺少文件名或内容"}, 400)
+            return
+        try:
+            data = base64.b64decode(raw, validate=True)
+        except ValueError:
+            self._send_json({"error": "文件内容不是合法的 base64"}, 400)
+            return
+        if not data:
+            self._send_json({"error": "文件是空的"}, 400)
+            return
+        if len(data) > MAX_UPLOAD_BYTES:
+            self._send_json({"error": f"文件超过上限（{MAX_UPLOAD_BYTES // 1024} KB）"}, 413)
+            return
+        try:
+            data.decode("utf-8")
+        except UnicodeDecodeError:
+            self._send_json({"error": "暂时只支持文本类文件（txt / md / csv / json / 代码等）"}, 415)
+            return
+
+        safe = re.sub(r"[^\w.\-]+", "_", Path(name).name)[:80] or "file.txt"
+        uploads = state.agent_root / "uploads"
+        uploads.mkdir(parents=True, exist_ok=True)
+        target = uploads / f"{time.strftime('%H%M%S')}-{safe}"
+        try:
+            target.write_bytes(data)
+        except OSError as exc:
+            self._send_json({"error": f"写入失败：{exc}"}, 500)
+            return
+        root = state.work_root
+        relative = target.relative_to(root).as_posix() if root in target.parents else str(target)
+        self._send_json({
+            "name": safe,
+            "path": relative,
+            "size": len(data),
+            "lines": data.decode("utf-8").count("\n") + 1,
+        })
+
     def _cancel_run(self, payload: dict[str, Any]) -> None:
         """跨线程取消正在运行的任务：从另一个标签页或刷新后的页面都能停。"""
         state = self.server.projects.state(str(payload.get("project") or "") or None)
@@ -736,6 +1001,189 @@ class Handler(BaseHTTPRequestHandler):
             return
         entry["loop"].call_soon_threadsafe(entry["task"].cancel)
         self._send_json({"cancelled": True, "session": session_id})
+
+    # ---------------------------------------------------------- 应用级服务库
+
+    def _app_dir(self) -> Path:
+        """应用级状态根：服务库与项目注册表都在这里。"""
+        return self.server.projects.base.app_state_dir
+
+    def _providers_payload(self) -> dict[str, Any]:
+        data = read_app_settings(self._app_dir())
+        return {
+            "providers": [
+                {
+                    "id": item["id"],
+                    "name": item["name"],
+                    "provider": item["provider"],
+                    "base_url": item["base_url"],
+                    "api_key_set": bool(item["api_key"]),
+                    "api_key_hint": mask_secret(item["api_key"]),
+                }
+                for item in data["providers"]
+            ],
+            "default_provider_id": data["default_provider_id"],
+        }
+
+    def _save_provider(self, payload: dict[str, Any], state: AppState) -> None:
+        """新增或更新服务。api_key 留空表示保持原值（新服务可用当前项目密钥）。"""
+        app_dir = self._app_dir()
+        data = read_app_settings(app_dir)
+        providers = data["providers"]
+        pid = str(payload.get("id") or "").strip()
+        name = str(payload.get("name") or "").strip()
+        provider = str(payload.get("provider") or "").strip()
+        base_url = str(payload.get("base_url") or "").strip().rstrip("/")
+        key_raw = payload.get("api_key")
+        use_current_key = bool(payload.get("use_current_key"))
+        existing = next((item for item in providers if item["id"] == pid), None) if pid else None
+        if existing is not None:
+            if name:
+                existing["name"] = name
+            if provider:
+                existing["provider"] = provider
+            if base_url:
+                existing["base_url"] = base_url
+            if key_raw is not None and str(key_raw) != "":
+                existing["api_key"] = str(key_raw).strip()
+            elif use_current_key and not existing.get("api_key"):
+                existing["api_key"] = state.config.api_key
+        else:
+            if not name:
+                self._send_json({"error": "请填写服务名称"}, 400)
+                return
+            pid = pid or f"p-{uuid.uuid4().hex[:8]}"
+            api_key = str(key_raw or "").strip()
+            if not api_key and use_current_key:
+                api_key = state.config.api_key
+            providers.append({
+                "id": pid,
+                "name": name,
+                "provider": provider or "openai",
+                "base_url": base_url,
+                "api_key": api_key,
+            })
+        try:
+            write_app_settings(app_dir, {
+                "version": 1,
+                "providers": providers,
+                "default_provider_id": data["default_provider_id"],
+            })
+        except OSError as exc:
+            self._send_json({"error": f"写入服务库失败：{exc}"}, 500)
+            return
+        self._send_json({"saved": pid, **self._providers_payload()})
+
+    def _delete_provider(self, provider_id: str) -> None:
+        app_dir = self._app_dir()
+        data = read_app_settings(app_dir)
+        providers = data["providers"]
+        deleted = next((item for item in providers if item["id"] == provider_id), None)
+        remaining = [item for item in providers if item["id"] != provider_id]
+        if deleted is None:
+            self._send_json({"error": "服务不存在"}, 404)
+            return
+        default_id = data["default_provider_id"]
+        if default_id == provider_id:
+            default_id = remaining[0]["id"] if remaining else ""
+        try:
+            write_app_settings(app_dir, {
+                "version": 1,
+                "providers": remaining,
+                "default_provider_id": default_id,
+            })
+        except OSError as exc:
+            self._send_json({"error": f"写入服务库失败：{exc}"}, 500)
+            return
+        self._clear_provider_references(provider_id, deleted)
+        self._send_json({"deleted": provider_id, **self._providers_payload()})
+
+    def _clear_provider_references(
+        self, provider_id: str, deleted: dict[str, Any] | None = None
+    ) -> None:
+        """服务被删后，清掉引用并重建受影响项目的运行时 provider。
+
+        如果项目里保存的 base_url / api_key 就是被删服务的值，一并清掉，
+        让配置回退到 .env 或默认值；否则下次聊天仍会请求已删除的服务。
+        """
+        manager = self.server.projects
+        for project in manager.registry.list():
+            settings_path = Path(project.path) / ".zgent" / "settings.json"
+            if not settings_path.exists():
+                continue
+            try:
+                raw = json.loads(settings_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if not isinstance(raw, dict) or str(raw.get("provider_id") or "") != provider_id:
+                continue
+            raw["provider_id"] = ""
+            if deleted:
+                if str(raw.get("base_url") or "").rstrip("/") == str(
+                    deleted.get("base_url") or ""
+                ).rstrip("/"):
+                    raw.pop("base_url", None)
+                if str(raw.get("api_key") or "") == str(deleted.get("api_key") or ""):
+                    raw.pop("api_key", None)
+            try:
+                settings_path.write_text(
+                    json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+                )
+            except OSError:
+                continue
+            cached = manager._states.get(project.id)
+            if cached is not None:
+                # 重新从磁盘派生配置，确保 base_url / api_key / provider 同步更新。
+                fresh = Config.from_env(Path(project.path), manager.base.app_state_dir)
+                cached.reconfigure(fresh)
+
+    # ---------------------------------------------------------- 数据与日志统计
+
+    def _data_stats(self, state: AppState) -> dict[str, Any]:
+        state_dir = state.config.state_dir
+        return {
+            "sessions": _dir_stats(state_dir / "sessions"),
+            "memory": _dir_stats(state_dir / "memory"),
+            "workspace": _dir_stats(state_dir / "workspace"),
+            "tasks": _dir_stats(state_dir / "tasks"),
+            "logs": {"path": str(self._app_dir() / "logs" / "zgent.log")},
+        }
+
+    def _clean_data(self, payload: dict[str, Any], state: AppState) -> None:
+        """只允许清理 .zgent/ 下四个运行时目录，且 confirm 必须为 true。"""
+        if payload.get("confirm") is not True:
+            self._send_json({"error": "清理需要确认：请传 confirm: true"}, 400)
+            return
+        if state.running:
+            self._send_json({"error": "有任务正在运行，不能清理数据"}, 409)
+            return
+        targets = payload.get("targets")
+        if not isinstance(targets, list) or not targets:
+            self._send_json({"error": "缺少要清理的目标"}, 400)
+            return
+        names = [str(item).strip() for item in targets]
+        unknown = [name for name in names if name not in _DATA_CLEAN_TARGETS]
+        if unknown:
+            self._send_json({"error": f"不允许清理：{'、'.join(unknown)}"}, 400)
+            return
+        state_dir = state.config.state_dir
+        cleaned: dict[str, Any] = {}
+        for name in names:
+            target = state_dir / name
+            removed = _dir_stats(target)
+            if target.is_dir():
+                shutil.rmtree(target)
+            # 重建空目录，后续会话与任务还能继续写入。
+            target.mkdir(parents=True, exist_ok=True)
+            cleaned[name] = removed
+        if "sessions" in names:
+            # 会话文件已删，内存里的会话/计划/用量缓存也必须一起清掉，
+            # 否则下一次 bootstrap 还会拿到旧会话。
+            with state.lock:
+                state.sessions.clear()
+                state.todos.clear()
+                state.usage.clear()
+        self._send_json({"cleaned": names, **self._data_stats(state)})
 
     def _save_settings(self, payload: dict[str, Any]) -> None:
         state = self.server.projects.state(str(payload.get("project") or "") or None)
@@ -785,6 +1233,32 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(work_in_project, bool):
             work_in_project = current.work_in_project
 
+        default_effort = str(payload.get("default_effort") or current.default_effort).strip().lower()
+        if default_effort not in EFFORT_LEVELS:
+            self._send_json({"error": "未知的推理档位"}, 400)
+            return
+        default_permission = str(payload.get("default_permission") or current.default_permission).strip().lower()
+        if default_permission not in PERMISSION_MODES:
+            self._send_json({"error": "未知的权限模式"}, 400)
+            return
+        default_run_mode = str(payload.get("default_run_mode") or current.default_run_mode).strip().lower()
+        if default_run_mode not in RUN_MODES:
+            self._send_json({"error": "未知的运行模式"}, 400)
+            return
+        default_web = payload.get("default_web")
+        if isinstance(default_web, str):
+            default_web = default_web.strip().lower() in {"1", "true", "yes", "on"}
+        if not isinstance(default_web, bool):
+            default_web = current.default_web
+
+        if "provider_id" in payload:
+            provider_id = str(payload.get("provider_id") or "").strip()
+        else:
+            provider_id = current.provider_id
+        if provider_id and resolve_provider(current.app_state_dir, provider_id) is None:
+            self._send_json({"error": "未知的模型服务"}, 400)
+            return
+
         base_url = str(payload.get("base_url") or "").strip().rstrip("/") or current.base_url
         model = str(payload.get("model") or "").strip() or current.model
         if provider == "openai":
@@ -803,6 +1277,7 @@ class Handler(BaseHTTPRequestHandler):
             base_url=base_url or current.base_url,
             api_key=api_key,
             provider=provider,
+            provider_id=provider_id,
             temperature=temperature,
             max_steps=max_steps,
             max_tokens=max_tokens,
@@ -811,9 +1286,15 @@ class Handler(BaseHTTPRequestHandler):
             include_usage=include_usage,
             send_reasoning_effort=send_effort,
             work_in_project=work_in_project,
+            default_effort=default_effort,
+            default_permission=default_permission,
+            default_run_mode=default_run_mode,
+            default_web=default_web,
             workspace=current.workspace,
             app_dir=current.app_dir,
         )
+        # 选了服务时，服务库里的 base_url / api_key 立即生效。
+        apply_provider_profile(config)
         # 保存前留一份上一版，避免误点预设后无法找回已调好的配置。
         try:
             previous = state.config.settings_path
@@ -821,16 +1302,27 @@ class Handler(BaseHTTPRequestHandler):
                 previous.replace(previous.with_suffix(".json.bak"))
         except OSError:
             pass
+        # 选了服务时，密钥只留在应用级服务库，项目 settings.json 不重复落明文。
+        # 运行时仍用完整密钥构造 provider。
+        runtime_key = config.api_key
+        if provider_id:
+            config.api_key = ""
         try:
             path = config.save_settings()
         except OSError as exc:
+            config.api_key = runtime_key
             self._send_json({"error": f"写入设置失败：{exc}"}, 500)
             return
+        config.api_key = runtime_key
         state.reconfigure(config)
         self._send_json({**state.settings_payload(), "saved": True, "path": str(path)})
 
     def _test_settings(self, payload: dict[str, Any], state: AppState) -> None:
         provider = str(payload.get("provider") or "openai")
+        provider_id = str(payload.get("provider_id") or "").strip()
+        profile = resolve_provider(state.config.app_state_dir, provider_id) if provider_id else None
+        if profile:
+            provider = str(profile.get("provider") or provider)
         if provider in {"mock", "offline"}:
             self._send_json({
                 "ok": True,
@@ -841,12 +1333,18 @@ class Handler(BaseHTTPRequestHandler):
             })
             return
 
-        base_url = str(payload.get("base_url") or "").strip().rstrip("/")
+        if profile:
+            base_url = str(profile.get("base_url") or "").strip().rstrip("/")
+        else:
+            base_url = str(payload.get("base_url") or "").strip().rstrip("/")
         if not base_url.startswith(("http://", "https://")):
             self._send_json({"error": "请填写有效的 Base URL"}, 400)
             return
-        key_raw = payload.get("api_key")
-        api_key = str(key_raw).strip() if key_raw else state.config.api_key
+        if profile and profile.get("api_key"):
+            api_key = str(profile["api_key"])
+        else:
+            key_raw = payload.get("api_key")
+            api_key = str(key_raw).strip() if key_raw else state.config.api_key
 
         started = time.monotonic()
         try:
@@ -919,16 +1417,28 @@ class Handler(BaseHTTPRequestHandler):
         except OSError as exc:
             self._send_json({"error": f"备份当前配置失败：{exc}"}, 500)
             return
-        for key in ("provider", "base_url", "model", "api_key", "temperature",
-                    "max_steps", "max_tokens", "timeout", "context_tokens", "include_usage",
-                    "send_reasoning_effort"):
+        for key in (
+            "provider", "provider_id", "base_url", "model", "api_key", "temperature",
+            "max_steps", "max_tokens", "timeout", "context_tokens", "include_usage",
+            "send_reasoning_effort", "work_in_project", "default_effort",
+            "default_permission", "default_run_mode", "default_web",
+        ):
             if key in data and data[key] is not None:
                 setattr(current, key, data[key])
+        # 备份里的服务可能已经被删：清掉引用，避免恢复出一个不存在的服务。
+        if current.provider_id and resolve_provider(current.app_state_dir, current.provider_id) is None:
+            current.provider_id = ""
+        apply_provider_profile(current)
+        runtime_key = current.api_key
+        if current.provider_id:
+            current.api_key = ""
         try:
             current.save_settings()
         except OSError as exc:
+            current.api_key = runtime_key
             self._send_json({"error": f"写入设置失败：{exc}"}, 500)
             return
+        current.api_key = runtime_key
         state.reconfigure(current)
         self._send_json({**state.settings_payload(), "restored": True})
 
@@ -964,6 +1474,18 @@ class Handler(BaseHTTPRequestHandler):
         permission = normalize_permission(payload.get("permission"))
         run_mode = normalize_run_mode(payload.get("run_mode"))
 
+        attachments = [
+            {
+                "name": str(item.get("name") or ""),
+                "path": str(item.get("path") or ""),
+                "size": int(item.get("size") or 0),
+            }
+            for item in (payload.get("attachments") or [])
+            if isinstance(item, dict) and str(item.get("path") or "").strip()
+        ][:10]
+        web = payload.get("web")
+        web = True if web is None else bool(web)
+
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
@@ -983,6 +1505,8 @@ class Handler(BaseHTTPRequestHandler):
                     permission=permission,
                     run_mode=run_mode,
                     state=state,
+                    attachments=attachments,
+                    web=web,
                 )
             )
         except (BrokenPipeError, ConnectionResetError):
@@ -1006,6 +1530,8 @@ class Handler(BaseHTTPRequestHandler):
         permission: str = DEFAULT_PERMISSION,
         run_mode: str = DEFAULT_RUN_MODE,
         state: AppState | None = None,
+        attachments: list[dict[str, Any]] | None = None,
+        web: bool = True,
     ) -> None:
         """事件流与审批共用一条队列：Agent 协程往队列里放事件，主协程负责写 SSE。"""
         state = state or self.server.state
@@ -1045,11 +1571,26 @@ class Handler(BaseHTTPRequestHandler):
         with_effort = getattr(provider, "with_effort", None)
         if callable(with_effort):
             provider = with_effort(effort)
+        system_prompt = build_system_prompt(skill, str(state.work_root))
+        if attachments:
+            # 附件只进系统提示，不改用户消息原文：会话记录里看到的还是用户自己打的字。
+            listing = "\n".join(
+                f"- {item['path']}（{item['name']}，{item['size']} 字节）" for item in attachments
+            )
+            system_prompt += (
+                "\n\n# 本轮附件\n"
+                "用户随消息附带了下列文件，已经放进工作区，需要内容时直接用 read_file 读取：\n"
+                f"{listing}"
+            )
+        # 关掉联网就不把联网工具给模型，连 schema 都不给，避免它"先搜再说"。
+        allowed_tools = None if web else [
+            name for name in registry.names() if name not in WEB_TOOLS
+        ]
         agent = Agent(
             provider=provider,
             tools=registry,
             session=session,
-            system_prompt=build_system_prompt(skill, str(state.work_root)),
+            system_prompt=system_prompt,
             max_steps=state.config.max_steps,
             skill_name=skill.name if skill else None,
             gateway=ToolGateway(registry, approver=approver, approval_mode=permission),
@@ -1066,6 +1607,7 @@ class Handler(BaseHTTPRequestHandler):
             effort=effort,
             permission=permission,
             run_mode=run_mode,
+            allowed_tools=allowed_tools,
         )
 
         async def produce() -> None:
