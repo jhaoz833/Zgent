@@ -16,6 +16,7 @@ python build_windows.py --skip-test # 跳过自检（不建议）
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -24,6 +25,7 @@ import sys
 import tempfile
 import time
 import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -161,6 +163,63 @@ def make_zip(onefile: bool, version: str) -> Path:
     return target
 
 
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def write_default_update_config(onefile: bool, manifest_url: str, channel: str) -> Path | None:
+    """把默认更新源放进发布目录；首次启动时由桌面版复制到用户数据目录。"""
+    if onefile or not manifest_url:
+        return None
+    target = DIST / "Zgent" / "update.default.json"
+    target.write_text(
+        json.dumps(
+            {"manifest_url": manifest_url, "channel": channel},
+            ensure_ascii=False,
+            indent=2,
+        ) + "\n",
+        encoding="utf-8",
+    )
+    return target
+
+
+def write_update_manifest(
+    archive: Path,
+    version: str,
+    release_url: str = "",
+    notes: str = "",
+    min_version: str = "",
+    channel: str = "stable",
+) -> Path:
+    """生成可直接上传到 GitHub Releases 的 latest.json。"""
+    if not release_url:
+        repo = os.environ.get("ZGENT_GITHUB_REPO", "").strip().strip("/")
+        if repo:
+            release_url = (
+                f"https://github.com/{repo}/releases/download/v{version}/{archive.name}"
+            )
+    payload = {
+        "version": version,
+        "url": release_url,
+        "sha256": sha256_file(archive),
+        "notes": notes,
+        "min_version": min_version,
+        "channel": channel,
+        "size": archive.stat().st_size,
+        "published_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+    target = DIST / "latest.json"
+    target.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return target
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="构建 Zgent Windows 桌面版")
     parser.add_argument("--onefile", action="store_true", help="打包成单个 exe")
@@ -168,6 +227,11 @@ def main() -> int:
     parser.add_argument("--no-zip", action="store_true", help="不产出分发 zip")
     parser.add_argument("--install", action="store_true", help="构建后创建桌面与开始菜单快捷方式")
     parser.add_argument("--clean", action="store_true", help="构建前清空 PyInstaller 缓存")
+    parser.add_argument("--release-url", default="", help="更新包下载地址；留空则按 ZGENT_GITHUB_REPO 生成")
+    parser.add_argument("--update-source", default="", help="随包发布的默认更新源（latest.json 地址）")
+    parser.add_argument("--notes", default="", help="更新说明，写入 latest.json")
+    parser.add_argument("--min-version", default="", help="低于该版本的用户会被标记为必须更新")
+    parser.add_argument("--channel", default="stable", choices=["stable", "beta"], help="更新渠道")
     args = parser.parse_args()
 
     version = read_version()
@@ -181,6 +245,15 @@ def main() -> int:
         print(f"\n构建产物缺失：{target}")
         return 1
     print(f"\n构建完成：{target}（{target.stat().st_size / 1048576:.1f} MB）")
+
+    update_source = args.update_source.strip()
+    if not update_source:
+        repo = os.environ.get("ZGENT_GITHUB_REPO", "").strip().strip("/")
+        if repo:
+            update_source = f"https://github.com/{repo}/releases/latest/download/latest.json"
+    default_config = write_default_update_config(args.onefile, update_source, args.channel)
+    if default_config:
+        print(f"默认更新源：{default_config}")
 
     if args.skip_test:
         print("已跳过自检。")
@@ -205,6 +278,18 @@ def main() -> int:
             print(f"清理旧分发包：{name}")
         archive = make_zip(args.onefile, version)
         print(f"分发包：{archive}（{archive.stat().st_size / 1048576:.1f} MB）")
+        manifest = write_update_manifest(
+            archive,
+            version,
+            release_url=args.release_url,
+            notes=args.notes,
+            min_version=args.min_version,
+            channel=args.channel,
+        )
+        print(f"更新清单：{manifest}")
+        if not json.loads(manifest.read_text(encoding="utf-8")).get("url"):
+            print("提示：清单没有单独下载地址，客户端会使用同目录下的同名 zip；")
+            print("      上传 Release 时把 zip 和 latest.json 放在一起即可。")
 
     if args.install:
         print("\n创建桌面快捷方式 ...")

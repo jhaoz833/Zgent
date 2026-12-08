@@ -111,25 +111,25 @@ function setRunMode(value) {
 function setWeb(enabled) {
   state.web = Boolean(enabled);
   try { localStorage.setItem(modePrefKey("web", state.project), state.web ? "on" : "off"); } catch (error) { /* ignore */ }
-  renderWeb();
+  // 联网开关已从输入区撤掉（默认值在设置页），只留 /web 命令做临时切换，
+  // 所以反馈走 toast 而不是按钮状态。
+  toast(state.web ? "联网已开启" : "联网已关闭：不提供搜索与抓取工具");
 }
 
-function renderWeb() {
-  const button = $("webToggle");
-  if (!button) return;
-  button.setAttribute("aria-pressed", String(state.web));
-  button.title = state.web ? "联网搜索：开" : "联网搜索：关（不提供搜索与抓取工具）";
+function renderEffortSeg(efforts) {
+  const box = $("mmEffort");
+  if (!box) return;
+  box.innerHTML = efforts.map((item) => `
+    <button type="button" data-effort="${escapeHtml(item.value)}" aria-pressed="${item.value === state.effort}">${escapeHtml(item.label)}</button>`).join("");
 }
 
 function renderPickers() {
   const efforts = state.modes.efforts || [];
   const permissions = state.modes.permissions || [];
-  renderPicker($("effortMenu"), efforts, state.effort, (value) => setEffort(value));
+  renderEffortSeg(efforts);
   renderPicker($("permissionMenu"), permissions, state.permission, (value) => setPermission(value));
-  const effortLabel = $("effortLabel");
-  if (effortLabel) effortLabel.textContent = `推理 ${modeLabel(efforts, state.effort, "中")}`;
   const permissionLabel = $("permissionLabel");
-  if (permissionLabel) permissionLabel.textContent = modeLabel(permissions, state.permission, "智能授权");
+  if (permissionLabel) permissionLabel.textContent = modeLabel(permissions, state.permission, "工作区内修改");
   document.querySelectorAll("#runMode button").forEach((button) => {
     button.setAttribute("aria-pressed", String(button.dataset.mode === state.runMode));
   });
@@ -137,7 +137,6 @@ function renderPickers() {
   if (banner) banner.hidden = state.runMode !== "plan";
   const composer = $("composer");
   if (composer) composer.dataset.mode = state.runMode;
-  renderWeb();
 }
 
 async function loadModes() {
@@ -250,6 +249,7 @@ function renderAttachments() {
     <span class="attach">
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 2.6h5l3.2 3.2v7.6H4.2z"></path><path d="M9 2.8v3h3"></path></svg>
       <span class="attach-name" title="${escapeHtml(item.path)}">${escapeHtml(item.name)}</span>
+      ${item.kind && item.kind !== "text" ? `<span class="attach-kind">${item.kind === "image" ? "图片" : "二进制"}</span>` : ""}
       <span class="attach-size">${formatBytes(item.size)}</span>
       <button type="button" class="attach-x" data-attach="${position}" aria-label="移除附件">×</button>
     </span>`).join("");
@@ -572,6 +572,14 @@ function handleEvent(event, context) {
     logTrail("turn", "开始本轮");
     return;
   }
+  if (event.type === "intent") {
+    renderIntent(data);
+    const reading = data.reading || {};
+    if (data.status === "ready" && reading.summary) {
+      logTrail("intent", `意图：${reading.summary}`);
+    }
+    return;
+  }
   if (event.type === "turn_end") {
     const usage = data.usage || {};
     const seconds = state.perf.startedAt ? (performance.now() - state.perf.startedAt) / 1000 : 0;
@@ -719,7 +727,9 @@ async function send(text) {
   const acceptance = readAcceptance();
   const verify = $("verifyToggle").checked && acceptance.length > 0;
   resetRunPanels();
-  resetTrail();
+  // 轨迹不清空：它是这段对话的时间线，每轮清空就断片了。
+  // 轮次边界由 turn_start 写下的「开始本轮」标记，切会话时才清。
+  resetIntent();
 
   const wrap = document.createElement("article");
   wrap.className = "msg assistant";
@@ -1091,18 +1101,18 @@ async function applyModelChoice(raw) {
       discovered = await discoverModel(payload);
       if (discovered.model) payload.model = discovered.model;
     } else {
-      toast(`${preset.name} 需要单独填 API Key，已打开设置页`, "bad");
+      toast(`${preset.name} 需要单独填 API Key，已打开设置`, "bad");
       closeModelMenu();
       setTimeout(() => {
-        window.location.href = settingsUrl({ key: "preset", value: preset.id });
+        openSettingsModal({ preset: preset.id });
       }, 500);
       return;
     }
     if (discovered && !discovered.model) {
-      toast(`没能从 ${preset.name} 读到模型列表，请在设置页手动填写模型名`, "bad");
+      toast(`没能从 ${preset.name} 读到模型列表，请在设置里手动填写模型名`, "bad");
       closeModelMenu();
       setTimeout(() => {
-        window.location.href = settingsUrl({ key: "preset", value: preset.id });
+        openSettingsModal({ preset: preset.id });
       }, 500);
       return;
     }

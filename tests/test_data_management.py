@@ -48,9 +48,6 @@ def _seed_data(tmp_path: Path) -> None:
     memory = state_dir / "memory"
     memory.mkdir(parents=True, exist_ok=True)
     (memory / "e1.jsonl").write_text("x" * 10, encoding="utf-8")
-    workspace = state_dir / "workspace"
-    workspace.mkdir(parents=True, exist_ok=True)
-    (workspace / "out.txt").write_text("y" * 20, encoding="utf-8")
     tasks = state_dir / "tasks"
     tasks.mkdir(parents=True, exist_ok=True)
     (tasks / "t1.json").write_text("{}", encoding="utf-8")
@@ -68,8 +65,8 @@ def test_data_stats_counts_files(tmp_path: Path):
         sessions_bytes = len('{"id": "s1"}'.encode("utf-8")) + len("第一次对话".encode("utf-8"))
         assert data["sessions"] == {"count": 2, "bytes": sessions_bytes}
         assert data["memory"] == {"count": 1, "bytes": 10}
-        assert data["workspace"] == {"count": 1, "bytes": 20}
         assert data["tasks"] == {"count": 1, "bytes": 2}
+        assert "workspace" not in data
         assert data["logs"]["path"].endswith("zgent.log")
     finally:
         server.shutdown()
@@ -95,7 +92,13 @@ def test_data_clean_rejects_unknown_targets(tmp_path: Path):
     server, base = _start(tmp_path)
     try:
         _seed_data(tmp_path)
-        for targets in (["settings"], ["logs"], ["sessions", "../secrets"], ["sessions/.."]):
+        for targets in (
+            ["settings"],
+            ["logs"],
+            ["workspace"],
+            ["sessions", "../secrets"],
+            ["sessions/.."],
+        ):
             status, data = _post_json(base, "/api/data/clean", {"targets": targets, "confirm": True})
             assert status == 400, targets
             assert data["error"]
@@ -131,17 +134,16 @@ def test_data_clean_removes_targets(tmp_path: Path):
     try:
         _seed_data(tmp_path)
         status, data = _post_json(base, "/api/data/clean", {
-            "targets": ["sessions", "memory", "workspace", "tasks"],
+            "targets": ["sessions", "memory", "tasks"],
             "confirm": True,
         })
         assert status == 200
-        assert data["cleaned"] == ["sessions", "memory", "workspace", "tasks"]
+        assert data["cleaned"] == ["sessions", "memory", "tasks"]
         state_dir = tmp_path / ".zgent"
         # *.title 随会话目录一起删掉
         assert not (state_dir / "sessions" / "s1.json").exists()
         assert not (state_dir / "sessions" / "s1.title").exists()
         assert not (state_dir / "memory" / "e1.jsonl").exists()
-        assert not (state_dir / "workspace" / "out.txt").exists()
         assert not (state_dir / "tasks" / "t1.json").exists()
         # settings.json 与项目源码没被动
         settings = json.loads((state_dir / "settings.json").read_text(encoding="utf-8"))
@@ -151,7 +153,7 @@ def test_data_clean_removes_targets(tmp_path: Path):
         stats = _get_json(base, "/api/data/stats")
         assert stats["sessions"]["count"] == 0
         assert stats["memory"]["count"] == 0
-        assert stats["workspace"]["count"] == 0
         assert stats["tasks"]["count"] == 0
+        assert "workspace" not in stats
     finally:
         server.shutdown()

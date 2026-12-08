@@ -63,16 +63,16 @@ PERMISSION_MODES: tuple[str, ...] = ("ask", "smart", "auto", "readonly")
 
 PERMISSION_LABELS: dict[str, str] = {
     "ask": "每次询问",
-    "smart": "智能授权",
-    "auto": "全部放行",
-    "readonly": "只读模式",
+    "smart": "工作区内修改",
+    "auto": "完全权限",
+    "readonly": "仅可查看",
 }
 
 PERMISSION_HINTS: dict[str, str] = {
     "ask": "每次要写文件或跑命令都先问你",
-    "smart": "只读操作直接放行，写文件与命令仍需确认",
+    "smart": "允许在工作区内写文件，跑命令仍需确认",
     "auto": "不询问，全部放行（仅限可信环境）",
-    "readonly": "禁止写文件与执行命令",
+    "readonly": "只读：不改文件、不跑命令",
 }
 
 DEFAULT_PERMISSION = "smart"
@@ -104,9 +104,6 @@ READONLY_TOOLS: tuple[str, ...] = (
     "read_file",
     "list_files",
     "search_files",
-    "list_project",
-    "read_project_file",
-    "search_project",
     "web_search",
     "fetch",
     "calc",

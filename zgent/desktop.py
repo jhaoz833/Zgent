@@ -25,6 +25,7 @@ from pathlib import Path
 from zgent import __version__
 from zgent.config import Config, default_app_dir
 from zgent.server import ZgentServer
+from zgent.updater import cleanup_old_versions
 
 APP_NAME = "Zgent"
 APP_ID = "com.zgent.desktop"
@@ -43,6 +44,8 @@ SELFTEST_PATHS: tuple[tuple[str, str], ...] = (
     ("api_bootstrap", "/api/bootstrap"),
     ("api_tools", "/api/tools"),
     ("api_settings", "/api/settings"),
+    ("api_auth", "/api/auth/status"),
+    ("api_update", "/api/update/status"),
 )
 
 
@@ -82,8 +85,20 @@ def _log(home: Path, message: str) -> None:
 
 
 def _prepare_home(home: Path) -> None:
-    """首次启动准备可写目录：内置能力包，并尽量沿用源码版的模型设置。"""
+    """首次启动准备可写目录：内置能力包、默认更新源，并尽量沿用源码版的模型设置。"""
     home.mkdir(parents=True, exist_ok=True)
+
+    # 发布包可以带一份默认更新源，用户第一次启动就自动生效。
+    update_config = home / "update.json"
+    if not update_config.exists():
+        candidates: list[Path] = []
+        if getattr(sys, "frozen", False):
+            candidates.append(Path(sys.executable).resolve().parent / "update.default.json")
+        candidates.append(_resource_root() / "update.default.json")
+        for candidate in candidates:
+            if candidate.is_file():
+                shutil.copy2(candidate, update_config)
+                break
 
     skills = home / "skills"
     bundled_skills = _resource_root() / "skills"
@@ -140,6 +155,20 @@ def _single_instance() -> bool:
     kernel32.CreateMutexW.restype = ctypes.c_void_p
     _MUTEX = kernel32.CreateMutexW(None, False, "Local\\ZgentDesktop")
     return kernel32.GetLastError() != 183  # ERROR_ALREADY_EXISTS
+
+
+def _focus_existing_window() -> None:
+    """第二次启动时把已有窗口拉到前台，而不是只弹一个提示。"""
+    if sys.platform != "win32":
+        return
+    try:
+        user32 = ctypes.windll.user32
+        hwnd = user32.FindWindowW(None, APP_NAME)
+        if hwnd:
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+            user32.SetForegroundWindow(hwnd)
+    except Exception:
+        pass
 
 
 def _set_app_id() -> None:
@@ -238,6 +267,9 @@ def main() -> None:
     home = Path(args.data_dir).expanduser().resolve() if args.data_dir else _data_dir()
     _prepare_home(home)
     _log(home, f"启动 v{__version__} args={vars(args)}")
+    # 上次更新留下的 .old-* 目录：新版本成功启动后再清理，保留回滚余地。
+    if getattr(sys, "frozen", False):
+        cleanup_old_versions(Path(sys.executable).resolve().parent)
 
     if args.selftest:
         report_path = (
@@ -250,6 +282,7 @@ def main() -> None:
         raise SystemExit(code)
 
     if not _single_instance():
+        _focus_existing_window()
         running = _read_runtime(home)
         url = running.get("url", "")
         message = "Zgent 已经在运行。"
@@ -263,11 +296,20 @@ def main() -> None:
     # 数据目录同时是应用级根：项目注册表跟着数据目录走，
     # 自检用临时目录时不会污染用户真实的项目列表。
     config = Config.from_env(home, home)
-    server = ZgentServer(("127.0.0.1", args.port), config)
+    server = ZgentServer(("127.0.0.1", args.port), config, auto_add_workspace=False)
     port = server.server_address[1]
     _write_runtime(home, port)
     threading.Thread(target=server.serve_forever, name="zgent-http", daemon=True).start()
     _log(home, f"服务已启动 http://127.0.0.1:{port}")
+    # 配置过更新源时，后台静默检查一次；下载与安装仍由用户在设置里确认。
+    if server.updater.configured():
+        server.updater.start_check()
+    threading.Thread(
+        target=_update_loop,
+        args=(server.updater,),
+        name="zgent-update-loop",
+        daemon=True,
+    ).start()
 
     url = f"http://127.0.0.1:{port}"
     if args.browser:
@@ -306,6 +348,17 @@ def main() -> None:
         _log(home, "窗口关闭，服务停止")
         server.shutdown()
         server.server_close()
+
+
+def _update_loop(updater) -> None:
+    """每 6 小时静默检查一次更新；下载与安装仍由用户确认。"""
+    while True:
+        threading.Event().wait(6 * 3600)
+        try:
+            if updater.configured():
+                updater.start_check()
+        except Exception:
+            continue
 
 
 def _hold(server: ZgentServer, home: Path) -> None:

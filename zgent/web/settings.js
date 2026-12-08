@@ -3,6 +3,8 @@
    ========================================================================== */
 
 const $ = (id) => document.getElementById(id);
+const EMBED = new URLSearchParams(location.search).get("embed") === "1";
+if (EMBED) document.documentElement.dataset.embed = "1";
 const state = {
   data: null,
   base: null,
@@ -15,7 +17,7 @@ const state = {
   presetToken: 0,
 };
 
-/* 设置按项目保存：URL 里带 project 就改那个项目，否则改当前项目。 */
+/* 设置按工作区保存：URL 里带 project 就改那个工作区，否则改当前工作区。 */
 const PROJECT_KEY = "zgent.project";
 
 function currentProject() {
@@ -62,7 +64,9 @@ function formValues() {
     context_tokens: Number($("contextTokens").value),
     include_usage: $("includeUsage").checked,
     send_reasoning_effort: $("sendReasoningEffort").checked,
-    work_in_project: $("workInProject").checked,
+    intent_panel: $("intentPanel").checked,
+    intent_timeout: Number($("intentTimeout").value),
+    upload_max_mb: Number($("uploadMaxMb").value),
     default_effort: $("defaultEffort").value || "medium",
     default_permission: $("defaultPermission").value || "smart",
     default_run_mode: $("defaultRunMode").value || "act",
@@ -79,10 +83,10 @@ function markDirty() {
   const originalName = state.data?.project?.name || "";
   const nameDirty = Boolean(state.data?.project?.id) && $("projectName").value.trim() !== originalName;
   const dirty = settingsDirty || nameDirty;
-  $("dirtyHint").textContent = dirty ? "有未保存的改动" : "所有改动已保存";
-  $("dirtyHint").classList.toggle("dirty", dirty);
-  $("saveButton").disabled = !dirty;
   if ($("saveTop")) $("saveTop").disabled = !dirty;
+  if (EMBED) {
+    try { window.parent.postMessage({ type: "zgent-settings-dirty", dirty }, "*"); } catch (error) { /* ignore */ }
+  }
   return dirty;
 }
 
@@ -93,7 +97,7 @@ function clearProviderSelection() {
 }
 
 function bindDirty() {
-  document.querySelectorAll("#model input, #model select, #runtime input, #project input, #project select").forEach((el) => {
+  document.querySelectorAll("#defaultPermission, #model-panel input, #model-panel select, #runtime input, #project input, #project select").forEach((el) => {
     el.addEventListener("input", () => {
       if (el === $("temperature")) $("tempValue").textContent = Number(el.value).toFixed(2);
       if (el.id === "baseUrl" || el.id === "provider") clearProviderSelection();
@@ -104,6 +108,8 @@ function bindDirty() {
     });
     el.addEventListener("change", () => {
       if (el.id === "baseUrl" || el.id === "provider") clearProviderSelection();
+      // 关掉意图面板后，超时值不再生效，直接置灰避免误以为还能调。
+      if (el.id === "intentPanel") $("intentTimeout").disabled = !el.checked;
       if (el.id !== "apiKey") state.selectedPreset = matchPreset();
       renderPresets();
       markDirty();
@@ -308,7 +314,7 @@ function bindProviderActions() {
 }
 
 async function deleteProvider(id) {
-  if (!window.confirm("删除这个服务？引用它的项目会回到自己保存的配置。")) return;
+  if (!window.confirm("删除这个服务？引用它的工作区会回到自己保存的配置。")) return;
   try {
     const response = await fetch(`/api/providers/${encodeURIComponent(id)}`, { method: "DELETE" });
     const data = await response.json();
@@ -336,7 +342,7 @@ async function saveCurrentAsProvider() {
         provider: values.provider,
         base_url: values.base_url,
         api_key: $("apiKey").value,
-        // 输入框为了安全不会回填已保存的密钥；留空时让后端沿用当前项目密钥。
+        // 输入框为了安全不会回填已保存的密钥；留空时让后端沿用当前工作区密钥。
         use_current_key: !$("apiKey").value,
       }),
     });
@@ -346,14 +352,14 @@ async function saveCurrentAsProvider() {
     if (data.saved) state.selectedProviderId = data.saved;
     renderProviders();
     markDirty();
-    toast("已保存为服务；点「保存设置」应用到当前项目", "ok");
+    toast("已保存为服务；点「保存设置」应用到当前工作区", "ok");
   } catch (error) {
     toast(`保存失败：${error.message}`, "bad");
   }
 }
 
 /* ------------------------------------------------- 数据与日志统计 */
-const DATA_LABELS = { sessions: "会话记录", memory: "记忆库", workspace: "Agent 沙箱", tasks: "任务清单" };
+const DATA_LABELS = { sessions: "会话记录", memory: "记忆库", tasks: "任务清单" };
 
 function formatBytes(bytes) {
   const value = Number(bytes) || 0;
@@ -459,16 +465,13 @@ async function testConnection() {
 
 /* ---------------------------------------------------------------- persistence */
 async function saveSettings() {
-  const button = $("saveButton");
   const topButton = $("saveTop");
-  button.disabled = true;
-  button.textContent = "保存中…";
   if (topButton) {
     topButton.disabled = true;
     topButton.textContent = "保存中…";
   }
   try {
-    // 项目名变了就先 PATCH 保存名字，再 POST 保存设置。
+    // 工作区名变了就先 PATCH 保存名字，再 POST 保存设置。
     const project = state.data?.project || {};
     const newName = $("projectName").value.trim();
     if (project.id && newName && newName !== (project.name || "")) {
@@ -478,7 +481,7 @@ async function saveSettings() {
         body: JSON.stringify({ name: newName }),
       });
       const renameData = await renameResponse.json();
-      if (!renameResponse.ok) throw new Error(renameData.error || "项目名保存失败");
+      if (!renameResponse.ok) throw new Error(renameData.error || "工作区名保存失败");
     }
     const response = await fetch("/api/settings", {
       method: "POST",
@@ -488,12 +491,11 @@ async function saveSettings() {
     const data = await response.json();
     if (!response.ok) {
       toast(data.error || "保存失败", "bad");
-      button.disabled = false;
-      button.textContent = "保存设置";
       if (topButton) {
         topButton.disabled = false;
         topButton.textContent = "保存设置";
       }
+      markDirty();
       return;
     }
     state.data = data;
@@ -505,7 +507,7 @@ async function saveSettings() {
     }
     renderStatus(data);
     markDirty();
-    // 默认值保存后，清掉对话页为该项目缓存的模式偏好，
+    // 默认值保存后，清掉对话页为该工作区缓存的模式偏好，
     // 下次打开对话页才会用新默认值。
     try {
       const projectId = currentProject() || "default";
@@ -517,8 +519,8 @@ async function saveSettings() {
     toast("已保存，新配置立即生效", "ok");
   } catch (error) {
     toast(`保存失败：${error.message}`, "bad");
+    markDirty();
   } finally {
-    button.textContent = "保存设置";
     if (topButton) topButton.textContent = "保存设置";
   }
 }
@@ -587,10 +589,12 @@ function renderStatus(data) {
   $("statusSub").textContent = isMock
     ? "不连模型服务，用于验证 Agent 内核闭环"
     : `${data.base_url} · Temperature ${Number(data.temperature).toFixed(2)}`;
-  $("workspaceLabel").textContent = data.workspace;
+  $("workspaceLabel").textContent = data.workspace || "未选择工作区";
   $("sourceValue").textContent = data.source;
-  $("pathValue").textContent = `${data.workspace}/.zgent/settings.json`;
-  $("workspaceValue").textContent = data.workspace;
+  $("pathValue").textContent = data.workspace
+    ? `${data.workspace}/.zgent/settings.json`
+    : "尚未选择工作区";
+  $("workspaceValue").textContent = data.workspace || "尚未选择工作区";
   $("keyHint").textContent = data.api_key_set ? `当前：${data.api_key_hint}` : "尚未设置";
   if ($("restoreButton")) $("restoreButton").disabled = !data.backup_available;
   $("statusSide").innerHTML = `
@@ -611,7 +615,10 @@ function fillForm(data) {
   $("contextTokens").value = data.context_tokens ?? 12000;
   $("includeUsage").checked = Boolean(data.include_usage);
   $("sendReasoningEffort").checked = Boolean(data.send_reasoning_effort);
-  $("workInProject").checked = Boolean(data.work_in_project);
+  $("intentPanel").checked = data.intent_panel !== false;
+  $("intentTimeout").value = data.intent_timeout ?? 15;
+  $("intentTimeout").disabled = !$("intentPanel").checked;
+  $("uploadMaxMb").value = data.upload_max_mb ?? 25;
   $("defaultEffort").value = data.default_effort || "medium";
   $("defaultPermission").value = data.default_permission || "smart";
   $("defaultRunMode").value = data.default_run_mode || "act";
@@ -672,35 +679,399 @@ function bindPreferences() {
   document.querySelectorAll("[data-bench-choice]").forEach((button) => {
     button.addEventListener("click", () => setBenchDefault(button.dataset.benchChoice === "open"));
   });
+
+  const language = $("language");
+  if (language) {
+    try { language.value = localStorage.getItem("zgent-language") || "zh-CN"; } catch (error) { /* ignore */ }
+    language.addEventListener("change", () => {
+      try { localStorage.setItem("zgent-language", language.value); } catch (error) { /* ignore */ }
+    });
+  }
+
+  const fontSize = $("fontSize");
+  if (fontSize) {
+    let size = 15;
+    try { size = Number(localStorage.getItem("zgent-font-size") || 15); } catch (error) { /* ignore */ }
+    fontSize.value = Math.max(12, Math.min(24, size || 15));
+    fontSize.addEventListener("change", () => {
+      const value = Math.max(12, Math.min(24, Number(fontSize.value) || 15));
+      fontSize.value = value;
+      try { localStorage.setItem("zgent-font-size", String(value)); } catch (error) { /* ignore */ }
+    });
+  }
+}
+
+/* -------------------------------------------------------------------- 账户 */
+function formatAccountDate(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleDateString("zh-CN");
+}
+
+async function loadAccount() {
+  try {
+    const response = await fetch("/api/auth/status");
+    if (!response.ok) return;
+    const data = await response.json();
+    if (!data.authenticated && !EMBED) {
+      location.href = "/";
+      return;
+    }
+    const account = data.account;
+    if (account) {
+      const email = account.email || "";
+      $("accountEmail").textContent = email || "本地账户";
+      $("accountSince").textContent = account.created_at
+        ? `创建于 ${formatAccountDate(account.created_at)}`
+        : "本地账户";
+      $("accountAvatar").textContent = (email[0] || "Z").toUpperCase();
+    }
+    $("logoutButton").disabled = !data.authenticated;
+    $("changePasswordToggle").disabled = !data.authenticated;
+  } catch (error) { /* 未登录或旧后端时静默 */ }
+}
+
+function bindAccountActions() {
+  const form = $("passwordForm");
+  const hint = $("passwordHint");
+  const setHint = (text, kind) => {
+    hint.hidden = !text;
+    hint.textContent = text || "";
+    hint.className = `help${kind ? ` ${kind}` : ""}`;
+  };
+  $("changePasswordToggle").addEventListener("click", () => {
+    form.hidden = !form.hidden;
+    setHint("");
+    if (!form.hidden) $("currentPassword").focus();
+  });
+  $("passwordCancel").addEventListener("click", () => {
+    form.hidden = true;
+    setHint("");
+    ["currentPassword", "newPassword", "confirmPassword"].forEach((id) => { $(id).value = ""; });
+  });
+  $("passwordSubmit").addEventListener("click", async () => {
+    const current = $("currentPassword").value;
+    const next = $("newPassword").value;
+    if (!current) { setHint("请输入当前密码", "bad"); return; }
+    if (next.length < 8) { setHint("新密码至少 8 位", "bad"); return; }
+    if (next !== $("confirmPassword").value) { setHint("两次输入的新密码不一致", "bad"); return; }
+    const button = $("passwordSubmit");
+    button.disabled = true;
+    button.textContent = "保存中…";
+    try {
+      const response = await fetch("/api/auth/password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ current, next }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "修改失败");
+      ["currentPassword", "newPassword", "confirmPassword"].forEach((id) => { $(id).value = ""; });
+      setHint("密码已更新，其他窗口需要重新登录。", "ok");
+    } catch (error) {
+      setHint(error.message, "bad");
+    } finally {
+      button.disabled = false;
+      button.textContent = "保存新密码";
+    }
+  });
+  $("logoutButton").addEventListener("click", async () => {
+    if (!confirm("退出当前账户？")) return;
+    try {
+      await fetch("/api/auth/logout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+    } catch (error) { /* 网络失败也回登录页 */ }
+    if (EMBED) {
+      try { window.parent.postMessage({ type: "zgent-logged-out" }, "*"); } catch (error) { /* ignore */ }
+    } else {
+      location.href = "/";
+    }
+  });
+}
+
+/* -------------------------------------------------------------------- 搜索 */
+async function loadSearchSettings() {
+  try {
+    const response = await fetch("/api/search/settings");
+    if (!response.ok) return;
+    const data = await response.json();
+    const value = (data.providers || []).join(",");
+    const select = $("searchProviders");
+    if (select) {
+      const exists = [...select.options].some((option) => option.value === value);
+      select.value = exists ? value : "";
+    }
+    $("searchProxy").value = data.proxy || "";
+    $("searchStatus").textContent = data.providers && data.providers.length ? "已配置" : "默认";
+    $("searchHint").className = "help";
+    $("searchHint").textContent = data.providers && data.providers.length
+      ? `当前顺序：${data.providers.join(" → ")}`
+      : "自动顺序：中文百度优先，英文 Bing 优先。";
+  } catch (error) { /* ignore */ }
+}
+
+function renderSearchResults(results) {
+  const box = $("searchResults");
+  if (!box) return;
+  if (!results || !results.length) {
+    box.hidden = true;
+    box.innerHTML = "";
+    return;
+  }
+  box.hidden = false;
+  box.innerHTML = results.map((item) => `
+    <div class="search-result">
+      <a href="${escapeHtml(item.url || "#")}" target="_blank" rel="noreferrer">${escapeHtml(item.title || item.url || "")}</a>
+      <p>${escapeHtml(item.snippet || "")}</p>
+      <span>${escapeHtml(item.source || "")}</span>
+    </div>
+  `).join("");
+}
+
+function bindSearchActions() {
+  const hint = $("searchHint");
+  $("searchSave").addEventListener("click", async () => {
+    const providers = $("searchProviders").value ? $("searchProviders").value.split(",") : [];
+    const proxy = $("searchProxy").value.trim();
+    hint.className = "help";
+    hint.textContent = "保存中…";
+    try {
+      const response = await fetch("/api/search/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ providers, proxy }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "保存失败");
+      $("searchStatus").textContent = data.providers.length ? "已配置" : "默认";
+      hint.className = "help ok";
+      hint.textContent = "搜索设置已保存";
+    } catch (error) {
+      hint.className = "help bad";
+      hint.textContent = error.message;
+    }
+  });
+  $("searchTest").addEventListener("click", async () => {
+    const query = $("searchTestQuery").value.trim() || "人工智能 市场规模";
+    const button = $("searchTest");
+    button.disabled = true;
+    button.textContent = "搜索中…";
+    hint.className = "help";
+    hint.textContent = `正在搜索「${query}」…`;
+    renderSearchResults([]);
+    try {
+      const response = await fetch("/api/search/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "搜索失败");
+      renderSearchResults(data.results || []);
+      hint.className = "help ok";
+      hint.textContent = `返回 ${(data.results || []).length} 条结果`;
+    } catch (error) {
+      hint.className = "help bad";
+      hint.textContent = error.message;
+    } finally {
+      button.disabled = false;
+      button.textContent = "测试搜索";
+    }
+  });
+}
+
+/* -------------------------------------------------------------------- 更新 */
+let updatePollTimer = 0;
+
+function currentUpdateChannel() {
+  const active = document.querySelector("#updateChannel [aria-pressed='true']");
+  return active ? active.dataset.updateChannel : "stable";
+}
+
+function renderUpdate(data) {
+  if (!data) return null;
+  const state = data.state || {};
+  const phase = state.phase || "idle";
+  const supported = Boolean(data.supported);
+  $("updateVersion").textContent = `v${data.current || "?"}`;
+  $("updateVersion").title = "当前版本";
+  if (document.activeElement !== $("updateUrl")) {
+    $("updateUrl").value = (data.config && data.config.manifest_url) || "";
+  }
+  const channel = (data.config && data.config.channel) || "stable";
+  document.querySelectorAll("#updateChannel [data-update-channel]").forEach((button) => {
+    button.setAttribute("aria-pressed", String(button.dataset.updateChannel === channel));
+  });
+  const busy = ["checking", "downloading", "applying", "ready"].includes(phase);
+  $("updateCheck").disabled = !supported || busy;
+  $("updateDownload").hidden = phase !== "available";
+  $("updateApply").hidden = phase !== "ready";
+  const progress = $("updateProgress");
+  progress.hidden = phase !== "downloading";
+  if (phase === "downloading") {
+    $("updateProgressBar").style.width = `${state.progress || 0}%`;
+  }
+  let text = state.message || "";
+  if (!supported) {
+    text = "当前是浏览器 / 源码模式，自动更新只在打包后的桌面版可用。";
+  } else if (phase === "available" && state.available) {
+    text = `发现新版本 ${state.available.version}${state.available.required ? "（必须更新）" : ""}`;
+    if (state.available.notes) text += `：${state.available.notes}`;
+  } else if (phase === "ready") {
+    text = "新版本已下载，点击「重启并更新」完成安装。";
+  } else if (phase === "idle" && !text) {
+    text = "还没有检查更新。";
+  }
+  const hint = $("updateHint");
+  hint.textContent = text || "—";
+  hint.className = `help${phase === "error" ? " bad" : ""}`;
+  return data;
+}
+
+async function loadUpdate() {
+  try {
+    const response = await fetch("/api/update/status");
+    if (!response.ok) return null;
+    return renderUpdate(await response.json());
+  } catch (error) {
+    return null;
+  }
+}
+
+function pollUpdate() {
+  clearTimeout(updatePollTimer);
+  updatePollTimer = setTimeout(async () => {
+    const data = await loadUpdate();
+    const phase = data && data.state ? data.state.phase : "";
+    if (["checking", "downloading", "applying"].includes(phase)) pollUpdate();
+  }, 900);
+}
+
+async function postUpdate(path, body) {
+  const response = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body || {}),
+  });
+  let data = {};
+  try { data = await response.json(); } catch (error) { data = {}; }
+  if (!response.ok) throw new Error(data.error || "请求失败");
+  return data;
+}
+
+function bindUpdateActions() {
+  const hint = $("updateHint");
+  const showError = (error) => {
+    hint.className = "help bad";
+    hint.textContent = error.message;
+  };
+  document.querySelectorAll("#updateChannel [data-update-channel]").forEach((button) => {
+    button.addEventListener("click", () => {
+      document.querySelectorAll("#updateChannel [data-update-channel]").forEach((item) => {
+        item.setAttribute("aria-pressed", String(item === button));
+      });
+      hint.className = "help";
+      hint.textContent = "渠道已切换，点「检查更新」后生效。";
+    });
+  });
+  $("updateCheck").addEventListener("click", async () => {
+    hint.className = "help";
+    hint.textContent = "正在检查更新…";
+    try {
+      const data = await postUpdate("/api/update/check", {
+        manifest_url: $("updateUrl").value.trim(),
+        channel: currentUpdateChannel(),
+      });
+      renderUpdate(data);
+      pollUpdate();
+    } catch (error) {
+      showError(error);
+    }
+  });
+  $("updateDownload").addEventListener("click", async () => {
+    hint.className = "help";
+    hint.textContent = "正在准备下载…";
+    try {
+      const data = await postUpdate("/api/update/download");
+      renderUpdate(data);
+      pollUpdate();
+    } catch (error) {
+      showError(error);
+    }
+  });
+  $("updateApply").addEventListener("click", async () => {
+    if (!confirm("现在重启并安装更新？窗口会自动关闭并重新打开。")) return;
+    try {
+      await postUpdate("/api/update/apply");
+      $("updateApply").disabled = true;
+      hint.className = "help";
+      hint.textContent = "正在重启并更新，窗口会自动关闭…";
+    } catch (error) {
+      showError(error);
+    }
+  });
 }
 
 /* ---------------------------------------------------------------------- boot */
-function trackSection() {
-  const links = [...document.querySelectorAll(".side-nav nav a")];
-  const observer = new IntersectionObserver((entries) => {
-    const visible = entries.filter((entry) => entry.isIntersecting)
-      .sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0];
-    if (!visible) return;
-    links.forEach((link) => link.classList.toggle("active", link.dataset.section === visible.target.id));
-  }, { rootMargin: "-80px 0px -60% 0px", threshold: [0, 0.2, 0.6] });
-  document.querySelectorAll(".panel[id]").forEach((panel) => observer.observe(panel));
+const SECTION_GROUPS = {
+  account: ["account"],
+  general: ["general"],
+  model: ["model-panel", "runtime"],
+  advanced: ["project", "advanced", "data"],
+};
+
+function showSection(name) {
+  const group = SECTION_GROUPS[name] ? name : "account";
+  const ids = new Set(SECTION_GROUPS[group]);
+  document.querySelectorAll(".content .panel[id]").forEach((panel) => {
+    panel.hidden = !ids.has(panel.id);
+  });
+  document.querySelectorAll(".side-nav nav a").forEach((link) => {
+    link.classList.toggle("active", link.dataset.section === group);
+  });
+  const content = document.querySelector(".content");
+  if (content) content.scrollTop = 0;
+  window.scrollTo(0, 0);
+}
+
+function bindSectionNav() {
+  document.querySelectorAll(".side-nav nav a").forEach((link) => {
+    link.addEventListener("click", (event) => {
+      event.preventDefault();
+      showSection(link.dataset.section);
+    });
+  });
+  const hash = location.hash.replace("#", "");
+  const wanted = new URLSearchParams(location.search).get("preset");
+  if (hash === "model" || hash === "model-panel" || wanted) showSection("model");
+  else if (hash === "account") showSection("account");
+  else if (hash === "general" || hash === "appearance") showSection("general");
+  else if (hash) showSection("advanced");
+  else showSection("account");
 }
 
 async function boot() {
   bindPreferences();
   bindDirty();
+  if (EMBED) {
+    document.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      try { window.parent.postMessage({ type: "zgent-close-settings" }, "*"); } catch (error) { /* ignore */ }
+    });
+    window.addEventListener("message", (event) => {
+      if (event.data?.type === "zgent-save-settings") saveSettings();
+    });
+  }
   $("testButton").addEventListener("click", testConnection);
-  $("saveButton").addEventListener("click", saveSettings);
   $("saveTop")?.addEventListener("click", saveSettings);
   $("resetButton").addEventListener("click", resetSettings);
   $("restoreButton").addEventListener("click", restoreSettings);
   $("exportButton").addEventListener("click", exportSettings);
-  $("discardButton").addEventListener("click", () => {
-    if (state.data) fillForm(state.data);
-    state.base = comparable(formValues());
-    markDirty();
-    toast("已放弃未保存的改动");
-  });
   $("revealKey").addEventListener("click", () => {
     const input = $("apiKey");
     const show = input.type === "password";
@@ -719,11 +1090,17 @@ async function boot() {
 
     if (choice === "system") setTheme("system", false);
   });
-  trackSection();
+  bindSectionNav();
   bindProviderActions();
   bindDataActions();
+  bindAccountActions();
+  bindSearchActions();
+  bindUpdateActions();
   await loadProviders();
   await loadDataStats();
+  await loadAccount();
+  await loadSearchSettings();
+  await loadUpdate();
 
   try {
     await loadModeOptions();
@@ -738,14 +1115,21 @@ async function boot() {
     markDirty();
     const projectLabel = $("projectLabel");
     if (projectLabel) {
-      projectLabel.textContent = data.workspace ? `项目 ${data.workspace}` : "当前项目";
+      projectLabel.textContent = data.workspace ? `工作区 ${data.workspace}` : "未选择工作区";
       projectLabel.title = data.workspace || "";
     }
+    const accountWorkspace = $("accountWorkspace");
+    if (accountWorkspace) accountWorkspace.textContent = data.workspace || "—";
+    const accountVersion = $("accountVersion");
+    if (accountVersion) accountVersion.textContent = data.version || "—";
+    const accountDataDir = $("accountDataDir");
+    if (accountDataDir) accountDataDir.textContent = data.data_dir || "—";
     const wanted = new URLSearchParams(location.search).get("preset");
     if (wanted && state.presets.some((item) => item.id === wanted)) {
       const preset = state.presets.find((item) => item.id === wanted);
       applyPreset(wanted);
-      toast(`已预选 ${preset.name}，确认后点保存`, "good");
+      toast(`已预选 ${preset.name}，确认后保存`, "good");
+      showSection("model");
     }
     $("navFoot").innerHTML = `<b>配置来源</b><br>${escapeHtml(data.source)}<br>修改后立即生效，无需重启。`;
   } catch (error) {

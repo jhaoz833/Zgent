@@ -13,7 +13,7 @@
 <link rel="stylesheet" href="/workbench.css">
 </head>
 <body>
-<div class="app" id="app" data-bench="closed" data-empty="true">
+<div class="app" id="app" data-bench="closed" data-empty="true" data-workspace="none">
 
   <aside class="rail" id="rail">
     <div class="rail-top">
@@ -23,15 +23,15 @@
       <button class="rail-icon" id="railCollapse" type="button" title="收起 / 展开侧栏" aria-label="收起或展开侧栏">
         <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2"></rect><path d="M6.2 3v10"></path></svg>
       </button>
-      <button class="rail-icon" id="railSearch" type="button" title="搜索任务（Ctrl+K）" aria-label="搜索任务">
+      <button class="rail-icon" id="railSearch" type="button" title="搜索会话（Ctrl+K）" aria-label="搜索会话">
         <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7.2" cy="7.2" r="4.4"></circle><path d="M10.6 10.6 13.4 13.4"></path></svg>
       </button>
     </div>
 
     <nav class="rail-nav" aria-label="主导航">
-      <button class="nav-item" id="newTask" type="button" title="在当前项目下开一个新任务（Alt+N）">
+      <button class="nav-item" id="newTask" type="button" title="在当前工作区开一个新会话（Alt+N）">
         <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.6"></circle><path d="M8 5.4v5.2M5.4 8h5.2"></path></svg>
-        <span class="nav-text">新建任务</span>
+        <span class="nav-text">新会话</span>
         <kbd class="nav-kbd">Alt N</kbd>
       </button>
       <button class="nav-item" id="skillNav" type="button" title="选择能力包">
@@ -44,63 +44,50 @@
         <span class="nav-text">工作台</span>
         <span class="nav-meta" id="benchNavMeta" hidden></span>
       </button>
-      <button class="nav-item" id="settingsNav" type="button" title="模型与运行参数">
-        <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.1"></circle><path d="M8 1.8v1.8M8 12.4v1.8M1.8 8h1.8M12.4 8h1.8M3.6 3.6l1.3 1.3M11.1 11.1l1.3 1.3M3.6 12.4l1.3-1.3M11.1 4.9l1.3-1.3"></path></svg>
-        <span class="nav-text">设置</span>
-      </button>
     </nav>
 
     <div class="rail-section rail-projects">
       <div class="rail-head">
-        <div class="rail-label">项目</div>
-        <button class="rail-mini" id="projectAdd" type="button" title="添加项目目录" aria-label="添加项目目录">
+        <div class="rail-label">工作区</div>
+        <button class="rail-mini" id="historyRefresh" type="button" title="刷新会话列表" aria-label="刷新会话列表"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.5-3.6"></path><path d="M13.2 2.4v3.1h-3.1"></path></svg></button>
+        <button class="rail-mini" id="projectAdd" type="button" title="选择工作文件夹" aria-label="选择工作文件夹">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.6v8.8M3.6 8h8.8"></path></svg>
         </button>
       </div>
+      <input class="history-search" id="historySearch" type="search" placeholder="搜索会话…" aria-label="搜索会话">
       <div class="project-list" id="projectList"></div>
-      <div class="project-add" id="projectAddPanel" hidden>
-        <div class="seg" id="projectAddMode" role="group" aria-label="项目添加方式">
-          <button type="button" data-add-mode="create" aria-pressed="true">新建目录</button>
-          <button type="button" data-add-mode="attach" aria-pressed="false">已有目录</button>
-        </div>
-        <div id="projectCreateFields">
-          <input class="project-input" id="projectParent" type="text" placeholder="父目录，如 D:\Projects" spellcheck="false" aria-label="父目录">
-          <input class="project-input" id="projectName" type="text" placeholder="项目名称" spellcheck="false" aria-label="项目名称">
-        </div>
-        <input class="project-input" id="projectPath" type="text" placeholder="项目目录，如 D:\SL\Zgent" spellcheck="false" aria-label="项目目录" hidden>
-        <div class="project-add-row">
-          <button class="btn primary" id="projectAddOk" type="button">添加</button>
-          <button class="btn ghost" id="projectAddCancel" type="button">取消</button>
-        </div>
-      </div>
     </div>
 
-    <div class="rail-section rail-history" id="historyPanel">
-      <div class="rail-head">
-        <div class="rail-label">最近任务</div>
-        <button class="rail-mini" id="historyRefresh" type="button" title="刷新任务列表" aria-label="刷新任务列表"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.5-3.6"></path><path d="M13.2 2.4v3.1h-3.1"></path></svg></button>
-      </div>
-      <input class="history-search" id="historySearch" type="search" placeholder="搜索任务…" aria-label="搜索任务">
-      <div class="history-list" id="historyList"></div>
-    </div>
-
-    <div class="rail-foot">
-      <button class="user-entry" id="userEntry" type="button" title="打开设置">
-        <span class="avatar" aria-hidden="true">Z</span>
-        <span class="user-meta">
-          <span class="user-name">本地用户</span>
-          <span class="user-sub" id="userSub">本机运行 · 无需登录</span>
-        </span>
-      </button>
-      <div class="rail-foot-actions">
-        <button class="round-btn" id="exportSession" type="button" title="导出当前会话为 Markdown" aria-label="导出当前会话">
-          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.6v7.2M5.2 7.2 8 10l2.8-2.8M3 12.8h10"></path></svg>
+    <div class="rail-foot" id="railFoot">
+      <div class="user-pop" id="userPopover" role="menu" hidden>
+        <button class="user-pop-item" id="userSettings" type="button" role="menuitem">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.1"></circle><path d="M8 1.8v1.8M8 12.4v1.8M1.8 8h1.8M12.4 8h1.8M3.6 3.6l1.3 1.3M11.1 11.1l1.3 1.3M3.6 12.4l1.3-1.3M11.1 4.9l1.3-1.3"></path></svg>
+          <span>设置</span>
+          <kbd>Ctrl ,</kbd>
         </button>
-        <button class="round-btn" id="themeToggle" type="button" aria-label="切换浅色 / 深色主题" title="切换浅色 / 深色主题">
+        <div class="user-pop-sep" aria-hidden="true"></div>
+        <button class="user-pop-item" id="themeToggle" type="button" role="menuitem">
           <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.3"></circle><path d="M8 2.7v10.6"></path></svg>
+          <span>切换主题</span>
+        </button>
+        <button class="user-pop-item" id="exportSession" type="button" role="menuitem">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.6v7.2M5.2 7.2 8 10l2.8-2.8M3 12.8h10"></path></svg>
+          <span>导出当前会话</span>
+        </button>
+        <div class="user-pop-sep" aria-hidden="true"></div>
+        <button class="user-pop-item" id="userLogout" type="button" role="menuitem">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3H3.4v10H6M10.4 5.2 13.2 8l-2.8 2.8M6.2 8h6.8"></path></svg>
+          <span>退出登录</span>
         </button>
       </div>
-      <div class="rail-path" id="workspaceLabel" title="当前工作区"></div>
+      <button class="user-entry" id="userEntry" type="button" title="账户与设置" aria-haspopup="menu" aria-expanded="false">
+        <span class="avatar" id="userAvatar" aria-hidden="true">Z</span>
+        <span class="user-meta">
+          <span class="user-name" id="userName">本地用户</span>
+          <span class="user-sub" id="userSub">本地账户</span>
+        </span>
+        <svg class="user-caret" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 10 8 6.2 11.8 10"></path></svg>
+      </button>
     </div>
   </aside>
 
@@ -108,8 +95,8 @@
     <header class="stage-head">
       <div class="stage-title">
         <span class="stage-dot" id="stageDot" aria-hidden="true"></span>
-        <span class="stage-name" id="viewTitle">新任务</span>
-        <span class="chip project-chip" id="projectChip" title="当前项目">—</span>
+        <span class="stage-name" id="viewTitle">新会话</span>
+        <span class="chip project-chip" id="projectChip" title="当前工作区">—</span>
         <span class="chip" id="activeSkill">自动技能</span>
         <span class="chip usage-chip" id="usageChip" hidden title="本会话累计 token 用量"></span>
       </div>
@@ -120,7 +107,17 @@
       </div>
     </header>
 
+    <div class="stage-main">
     <section class="chat" id="chatView">
+      <div class="workspace-welcome" id="workspaceWelcome" hidden>
+        <div class="welcome-card">
+          <div class="welcome-mark" aria-hidden="true">Z</div>
+          <h1>选择一个工作文件夹</h1>
+          <p>Agent 会在这个文件夹里读写文件、执行命令，并保留独立的会话记录。</p>
+          <button class="btn primary" id="welcomeChoose" type="button">选择文件夹</button>
+          <p class="welcome-hint">也可以点左栏「工作区」右上角的 + 添加。</p>
+        </div>
+      </div>
       <div class="messages" id="messages" role="log" aria-label="对话记录">
         <div class="thread" id="thread"></div>
         <button class="scroll-bottom" id="scrollBottom" type="button" hidden aria-label="回到底部" title="回到底部">
@@ -134,7 +131,7 @@
             <svg viewBox="0 0 48 48"><defs><linearGradient id="zg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6f8cff"/><stop offset="1" stop-color="#3056d3"/></linearGradient></defs><circle cx="24" cy="24" r="22" fill="url(#zg)"></circle><path d="M16 17h16l-11 14h11" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"></path></svg>
           </div>
           <h1 id="heroTitle">今天的目标，就交给我吧</h1>
-          <p id="heroSub">拆计划、调工具、在隔离工作区里动手，交付前逐条验收。</p>
+          <p id="heroSub">拆计划、调工具、在选定工作文件夹里动手，交付前逐条验收。</p>
         </div>
 
         <div class="dock" id="todoDock" hidden>
@@ -154,9 +151,20 @@
             计划模式：只读调研与出方案，不会写文件或执行命令。
           </div>
 
+          <div class="composer-context">
+            <div class="picker workspace-picker" id="workspacePicker">
+              <button class="picker-trigger workspace-trigger" id="workspaceTrigger" type="button" aria-haspopup="true" aria-expanded="false" title="切换工作区">
+                <svg class="picker-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.5h4l1.5 2h5.5v7h-11z"></path></svg>
+                <span class="workspace-name" id="workspaceLabel">未选择工作区</span>
+                <svg class="picker-caret" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 6.2 8 10l3.8-3.8"></path></svg>
+              </button>
+              <div class="picker-menu workspace-menu" id="workspaceMenu" hidden></div>
+            </div>
+          </div>
+
           <div class="attach-list" id="attachList" hidden></div>
 
-          <textarea id="input" rows="1" placeholder="问任何问题…   / 命令   @ 引用文件" aria-label="输入消息"></textarea>
+          <textarea id="input" rows="1" placeholder="请先选择一个工作文件夹" aria-label="输入消息" disabled></textarea>
 
           <div class="slash-menu" id="slashMenu" hidden></div>
           <div class="mention-menu" id="mentionMenu" hidden></div>
@@ -178,21 +186,11 @@
                 <div class="picker-menu" id="skillMenu" hidden></div>
               </div>
 
-              <!-- 推理档位 -->
-              <div class="picker" id="effortPicker">
-                <button class="picker-trigger" id="effortTrigger" type="button" aria-haspopup="true" aria-expanded="false" title="推理档位：同时决定执行步数预算">
-                  <svg class="picker-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2 9.6 6h3.9l-3.1 2.4 1.2 3.9L8 10.2 4.4 12.3l1.2-3.9L2.5 6h3.9z"></path></svg>
-                  <span class="picker-label" id="effortLabel">推理 中</span>
-                  <svg class="picker-caret" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 6.2 8 10l3.8-3.8"></path></svg>
-                </button>
-                <div class="picker-menu" id="effortMenu" hidden></div>
-              </div>
-
               <!-- 权限模式 -->
               <div class="picker" id="permissionPicker">
                 <button class="picker-trigger" id="permissionTrigger" type="button" aria-haspopup="true" aria-expanded="false" title="权限模式：决定哪些操作需要你点头">
                   <svg class="picker-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8 13.2 4v4.1c0 3.2-2.1 5.4-5.2 6.3-3.1-.9-5.2-3.1-5.2-6.3V4z"></path></svg>
-                  <span class="picker-label" id="permissionLabel">智能授权</span>
+                  <span class="picker-label" id="permissionLabel">工作区内修改</span>
                   <svg class="picker-caret" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 6.2 8 10l3.8-3.8"></path></svg>
                 </button>
                 <div class="picker-menu" id="permissionMenu" hidden></div>
@@ -203,10 +201,6 @@
                 <button type="button" data-mode="plan" aria-pressed="false" title="计划模式：只调研、不动手">计划</button>
                 <button type="button" data-mode="act" aria-pressed="true" title="执行模式：可以写文件、跑命令并验收">执行</button>
               </div>
-
-              <button class="pill" id="webToggle" type="button" aria-pressed="true" title="联网搜索与网页抓取">
-                <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.6"></circle><path d="M2.4 8h11.2M8 2.4c1.7 1.6 2.5 3.5 2.5 5.6S9.7 12 8 13.6C6.3 12 5.5 10.1 5.5 8S6.3 4 8 2.4z"></path></svg>联网
-              </button>
 
               <button class="pill" id="acceptToggle" type="button" aria-expanded="false" title="设置验收标准与独立验收">
                 <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.4 8.4 6.4 11.4 12.6 4.8"></path></svg>验收标准<span class="pill-count" id="acceptCount" hidden>0</span>
@@ -233,6 +227,10 @@
                     <input id="mmSearch" type="search" placeholder="搜索模型名或服务商…" autocomplete="off" aria-label="搜索模型">
                   </div>
                   <div class="mm-list" id="mmList"><div class="mm-loading">正在读取可用模型…</div></div>
+                  <div class="mm-effort">
+                    <div class="mm-effort-label">推理档位</div>
+                    <div class="seg mm-effort-seg" id="mmEffort" role="group" aria-label="推理档位"></div>
+                  </div>
                   <div class="mm-foot">
                     <span id="mmStatus">切换后立即生效</span>
                     <a href="/settings" id="mmSettings">全部设置 →</a>
@@ -240,7 +238,7 @@
                 </div>
               </div>
 
-              <button class="send" id="send" type="submit" aria-label="发送">
+              <button class="send" id="send" type="submit" aria-label="发送" disabled>
                 <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3.6M4.2 7.2 8 3.4l3.8 3.8"></path></svg>
               </button>
             </div>
@@ -263,8 +261,23 @@
               <span class="ctx-text" id="ctxText">0/0</span>
               <span class="ctx-bar"><i id="ctxFill"></i></span>
             </button>
-            <span class="meta-chip" id="workChip" title="Agent 的工作目录">沙箱</span>
             <span class="meta-perf" id="ctxPerf" title="首字延迟与输出速度"></span>
+
+            <div class="ctx-pop" id="ctxPop" hidden role="dialog" aria-label="调整上下文预算">
+              <div class="ctx-pop-head">
+                <span>上下文预算</span>
+                <span class="ctx-pop-now" id="ctxPopNow">—</span>
+              </div>
+              <div class="ctx-presets" id="ctxPresets"></div>
+              <div class="ctx-pop-row">
+                <input id="ctxInput" type="number" min="512" max="1000000" step="512" aria-label="上下文预算（token）">
+                <span class="ctx-pop-unit">token</span>
+              </div>
+              <div class="ctx-pop-foot">
+                <span class="ctx-pop-note" id="ctxPopNote"></span>
+                <button class="ctx-pop-save" id="ctxPopSave" type="button">保存</button>
+              </div>
+            </div>
           </div>
           <div class="meta-right">
             <span class="meta-hint" id="composerHint"><kbd>Enter</kbd> 发送 · <kbd>Shift</kbd>+<kbd>Enter</kbd> 换行 · <kbd>Esc</kbd> 停止</span>
@@ -279,12 +292,33 @@
         <div class="quick" id="quick" aria-label="快捷任务"></div>
       </div>
     </section>
+
+    <aside class="preview-pane" id="filePreviewPane" hidden aria-label="文件预览">
+      <div class="preview-resizer" id="previewResizer" role="separator" aria-orientation="vertical" aria-label="调整预览宽度" tabindex="0" title="拖动调整宽度，双击复位"></div>
+      <header class="preview-pane-head">
+        <div class="preview-title">
+          <strong id="previewName">—</strong>
+          <span class="preview-meta" id="previewMeta"></span>
+        </div>
+        <div class="preview-actions">
+          <button class="pane-action" id="previewMarkdown" type="button" hidden title="切换 Markdown 预览 / 源码">源码</button>
+          <button class="pane-action" id="previewWrap" type="button" aria-pressed="false" title="自动换行">换行</button>
+          <button class="pane-action" id="previewCopy" type="button" title="复制文件内容">复制</button>
+          <button class="mm-close" id="previewClose" type="button" aria-label="关闭"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"></path></svg></button>
+        </div>
+      </header>
+      <div class="file-preview-body" id="previewBody"></div>
+      <p class="preview-note" id="previewNote" hidden></p>
+    </aside>
+    </div>
   </main>
 
   <aside class="bench" id="bench" aria-label="工作台面板">
+    <div class="bench-resizer" id="benchResizer" role="separator" aria-orientation="vertical" aria-label="调整工作台宽度" tabindex="0" title="拖动调整宽度，双击复位"></div>
     <header class="bench-head">
       <div class="bench-tabs" role="tablist">
-        <button type="button" role="tab" data-tab="plan" aria-selected="true">计划</button>
+        <button type="button" role="tab" data-tab="intent" aria-selected="true">意图</button>
+        <button type="button" role="tab" data-tab="plan" aria-selected="false">计划</button>
         <button type="button" role="tab" data-tab="tools" aria-selected="false">工具</button>
         <button type="button" role="tab" data-tab="files" aria-selected="false">文件</button>
         <button type="button" role="tab" data-tab="checks" aria-selected="false">验收</button>
@@ -294,7 +328,42 @@
     </header>
 
     <div class="bench-body">
-      <section class="bench-pane" data-pane="plan">
+      <section class="bench-pane" data-pane="intent">
+        <div class="pane-head">
+          <span class="pane-title">意图读数</span>
+          <span class="pane-meta" id="intentMeta">待输入</span>
+        </div>
+        <div class="intent-card">
+          <p class="intent-line" id="intentLine">发一条消息，这里会显示此刻认为你想做什么。</p>
+          <div class="intent-conf">
+            <span class="intent-conf-label">把握</span>
+            <span class="intent-bar"><i id="intentConfFill"></i></span>
+            <span class="intent-conf-value" id="intentConfValue">—</span>
+          </div>
+        </div>
+        <p class="intent-compare" id="intentCompare" hidden></p>
+        <div class="intent-thread" id="intentThreadBlock" hidden>
+          <div class="pane-head">
+            <span class="pane-title">主线</span>
+            <span class="pane-meta" id="intentThreadMeta"></span>
+          </div>
+          <p class="intent-thread-line" id="intentThreadLine"></p>
+        </div>
+        <div class="intent-dims" id="intentDims"></div>
+        <div class="intent-block" id="intentGapsBlock" hidden>
+          <div class="pane-head"><span class="pane-title">还没定下来</span></div>
+          <ul class="intent-gaps" id="intentGaps"></ul>
+        </div>
+        <div class="intent-block" id="intentAskBlock" hidden>
+          <div class="pane-head"><span class="pane-title">澄清歧义</span></div>
+          <p class="intent-ask" id="intentAskText"></p>
+          <div class="intent-options" id="intentOptions"></div>
+          <p class="intent-ask-reason" id="intentAskReason"></p>
+        </div>
+        <p class="intent-note" id="intentNote" hidden></p>
+      </section>
+
+      <section class="bench-pane" data-pane="plan" hidden>
         <div class="pane-head">
           <span class="pane-title">任务计划</span>
           <span class="pane-meta" id="planMeta">—</span>
@@ -322,17 +391,12 @@
       <section class="bench-pane" data-pane="files" hidden>
         <div class="pane-head">
           <span class="pane-title">工作区</span>
+          <span class="pane-meta" id="filesMeta"></span>
+          <button class="pane-action" id="filesCollapse" type="button" title="折叠所有文件夹" hidden>折叠</button>
           <button class="pane-action" id="filesRefresh" type="button">刷新</button>
         </div>
         <div class="file-root" id="fileRoot">—</div>
         <div class="file-tree" id="fileTree"></div>
-        <div class="file-preview" id="filePreview" hidden>
-          <div class="file-preview-head">
-            <span id="previewName">—</span>
-            <button class="pane-action" id="previewClose" type="button">关闭</button>
-          </div>
-          <pre id="previewBody"></pre>
-        </div>
       </section>
 
       <section class="bench-pane" data-pane="checks" hidden>
@@ -360,12 +424,82 @@
   </aside>
 </div>
 
+<div class="auth-gate" id="authGate" hidden>
+  <div class="auth-card" role="dialog" aria-modal="true" aria-labelledby="authTitle">
+    <div class="auth-brand"><span class="mark" aria-hidden="true">Z</span><span>Zgent</span></div>
+    <h1 id="authTitle">登录 Zgent</h1>
+    <p class="auth-sub" id="authSub">使用本机账户继续。</p>
+    <form id="authForm" novalidate>
+      <label class="auth-field">
+        <span>邮箱</span>
+        <input id="authEmail" type="email" autocomplete="username" placeholder="you@example.com" required>
+      </label>
+      <label class="auth-field">
+        <span>密码</span>
+        <input id="authPassword" type="password" autocomplete="current-password" placeholder="至少 8 位" required minlength="8">
+      </label>
+      <label class="auth-field" id="authConfirmRow" hidden>
+        <span>确认密码</span>
+        <input id="authConfirm" type="password" autocomplete="new-password" placeholder="再输入一次" minlength="8">
+      </label>
+      <p class="auth-error" id="authError" hidden></p>
+      <button class="btn primary auth-submit" id="authSubmit" type="submit">登录</button>
+    </form>
+    <p class="auth-foot">
+      <span id="authFootText">账户只保存在这台电脑上，不会上传。</span><br>
+      <button class="auth-reset" id="authReset" type="button" hidden>忘记密码？重置本地账户</button>
+    </p>
+  </div>
+</div>
+
 <div class="history-backdrop" id="historyBackdrop"></div>
 
 <div class="palette" id="palette" hidden>
   <div class="palette-card" role="dialog" aria-label="命令面板">
-    <input id="paletteInput" type="text" placeholder="搜索任务，或输入命令：/plan /act /web /new" autocomplete="off" aria-label="命令面板">
+    <input id="paletteInput" type="text" placeholder="搜索会话，或输入命令：/plan /act /web /new" autocomplete="off" aria-label="命令面板">
     <div class="palette-list" id="paletteList"></div>
+  </div>
+</div>
+
+<div class="modal" id="settingsModal" hidden>
+  <div class="modal-card settings-modal" role="dialog" aria-label="设置">
+    <header class="modal-head">
+      <strong>设置</strong>
+      <div class="settings-modal-actions">
+        <button class="btn primary" id="settingsSave" type="button" disabled>保存</button>
+        <button class="mm-close" id="settingsClose" type="button" aria-label="关闭"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"></path></svg></button>
+      </div>
+    </header>
+    <iframe class="settings-frame" id="settingsFrame" title="设置"></iframe>
+  </div>
+</div>
+
+<div class="modal" id="workspaceModal" hidden>
+  <div class="modal-card workspace-modal" role="dialog" aria-label="添加工作区">
+    <header class="modal-head">
+      <strong>添加工作区</strong>
+      <button class="mm-close" id="wsClose" type="button" aria-label="关闭"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"></path></svg></button>
+    </header>
+    <div class="ws-body">
+      <div class="ws-pathbar">
+        <button class="ws-up" id="wsUp" type="button" title="上一级" aria-label="上一级" disabled>
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 12.6V3.4M3.8 7.6 8 3.4l4.2 4.2"></path></svg>
+        </button>
+        <input id="wsPath" type="text" placeholder="输入或粘贴文件夹路径，例如 D:\work\demo" spellcheck="false" autocomplete="off" aria-label="文件夹路径">
+        <button class="btn" id="wsGo" type="button">前往</button>
+      </div>
+      <div class="ws-quick" id="wsQuick"></div>
+      <div class="ws-list" id="wsList" role="listbox" aria-label="文件夹列表"></div>
+      <p class="ws-note" id="wsNote" hidden></p>
+    </div>
+    <footer class="ws-foot">
+      <button class="btn ghost" id="wsNative" type="button" title="调用系统文件夹选择器（部分环境不可用）">系统选择器</button>
+      <span class="ws-foot-hint">工作区就是文件夹本身，不会再创建子目录</span>
+      <div class="ws-foot-actions">
+        <button class="btn" id="wsCancel" type="button">取消</button>
+        <button class="btn primary" id="wsConfirm" type="button" disabled>选择此文件夹</button>
+      </div>
+    </footer>
   </div>
 </div>
 
@@ -380,7 +514,8 @@
       <div class="shortcut"><kbd>Shift</kbd><kbd>Enter</kbd><span>换行</span></div>
       <div class="shortcut"><kbd>Esc</kbd><span>停止生成 / 关闭弹层</span></div>
       <div class="shortcut"><kbd>Ctrl</kbd><kbd>K</kbd><span>命令面板：搜任务、跑命令</span></div>
-      <div class="shortcut"><kbd>Alt</kbd><kbd>N</kbd><span>新建任务</span></div>
+      <div class="shortcut"><kbd>Ctrl</kbd><kbd>,</kbd><span>打开设置</span></div>
+      <div class="shortcut"><kbd>Alt</kbd><kbd>N</kbd><span>新建会话</span></div>
       <div class="shortcut"><kbd>Ctrl</kbd><kbd>B</kbd><span>展开 / 收起工作台</span></div>
       <div class="shortcut"><kbd>Ctrl</kbd><kbd>/</kbd><span>打开这份速查</span></div>
       <div class="shortcut"><kbd>/</kbd><span>在输入框开头：斜杠命令</span></div>

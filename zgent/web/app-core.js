@@ -3,25 +3,30 @@ const state = {
   session: null,
   project: "",
   projects: [],
-  projectAddMode: "create",
   skill: "",
   skillList: [],
   busy: false,
   remoteRun: false,
   controller: null,
   history: [],
+  sessionGroups: [],
   messages: [],
-  tab: "plan",
+  tab: "intent",
   benchOpen: false,
   railCollapsed: false,
   todos: null,
+  intent: null,
+  intentRule: null,
   calls: [],
   checks: [],
   trail: [],
   catalog: [],
   files: [],
+  filesTruncated: false,
+  selectedFile: "",
+  previewProject: "",
   agentRoot: "",
-  workRoot: "",
+  needsWorkspace: true,
   usage: null,
   modes: { efforts: [], permissions: [], run_modes: [], defaults: {} },
   effort: "medium",
@@ -38,7 +43,7 @@ const state = {
 
 const $ = (id) => document.getElementById(id);
 
-/* ------------------------------------------------------- api 与项目寻址 */
+/* ------------------------------------------------------- api 与工作区寻址 */
 const PROJECT_KEY = "zgent.project";
 
 function sessionKey(projectId) {
@@ -282,7 +287,7 @@ function setEmptyState(empty) {
 
 function setStageTitle(title, running = false) {
   const node = $("viewTitle");
-  if (node) node.textContent = title || "新任务";
+  if (node) node.textContent = title || "新会话";
   const dot = $("stageDot");
   if (dot) dot.dataset.state = running ? "busy" : "idle";
 }
@@ -452,13 +457,58 @@ function setContext(used, budget) {
   fill.style.width = `${percent}%`;
   fill.dataset.level = percent >= 90 ? "hot" : percent >= 70 ? "warm" : "ok";
   text.textContent = `${formatTokens(state.contextUsed)}/${formatTokens(limit)}`;
-  meter.title = `上下文占用 ${percent}%：约 ${state.contextUsed} / ${limit} token（本地估算）`;
+  meter.title = `上下文占用 ${percent}%：约 ${state.contextUsed} / ${limit} token（本地估算）\n预算可在「设置 → 运行参数 → 上下文预算」调整`;
   const arc = $("ctxArc");
   if (arc) {
     const circumference = 2 * Math.PI * 8;
     arc.style.strokeDasharray = `${(circumference * percent) / 100} ${circumference}`;
     arc.dataset.level = fill.dataset.level;
   }
+}
+
+const CTX_PRESETS = [6144, 12288, 24576, 32768, 65536, 131072];
+
+/* 上下文预算的就地调整：点左下角徽标展开，改完直接存进项目设置，
+   不必为改一个数字跳到设置页再跳回来。 */
+function syncCtxPop() {
+  const box = $("ctxPresets");
+  if (!box) return;
+  const current = Number(state.contextBudget || 0);
+  box.innerHTML = CTX_PRESETS.map((value) => `
+    <button type="button" data-ctx="${value}" aria-pressed="${value === current}">${formatTokens(value)}</button>`).join("");
+  const now = $("ctxPopNow");
+  if (now) {
+    const percent = current ? Math.min(100, Math.round((state.contextUsed / current) * 100)) : 0;
+    now.textContent = `${formatTokens(state.contextUsed)} / ${formatTokens(current)} · ${percent}%`;
+  }
+  const input = $("ctxInput");
+  if (input) input.value = current || "";
+  const note = $("ctxPopNote");
+  if (note) note.textContent = "预算不是模型窗口上限：设太小会频繁压缩历史，设太大会请求超限。";
+}
+
+function toggleCtxPop(open) {
+  const pop = $("ctxPop");
+  if (!pop) return;
+  const next = open === undefined ? pop.hidden : Boolean(open);
+  pop.hidden = !next;
+  if (next) syncCtxPop();
+}
+
+async function saveCtxBudget() {
+  const value = Math.round(Number($("ctxInput")?.value));
+  if (!Number.isFinite(value) || value < 512 || value > 1000000) {
+    toast("预算需要在 512–1000000 之间", "bad");
+    return;
+  }
+  const { response, data } = await apiPost("/api/settings", { context_tokens: value });
+  if (!response.ok) {
+    toast(data?.error || "保存失败", "bad");
+    return;
+  }
+  setContext(state.contextUsed, value);
+  toggleCtxPop(false);
+  toast(`上下文预算已设为 ${formatTokens(value)}`);
 }
 
 function setPerf(patch) {
@@ -506,4 +556,9 @@ function applyTheme(theme, persist = true) {
   if (persist) {
     try { localStorage.setItem("zgent-theme", theme); } catch (error) { /* storage unavailable */ }
   }
+}
+
+function applyChatFontSize(size) {
+  const value = Math.max(12, Math.min(24, Number(size) || 15));
+  document.documentElement.style.setProperty("--chat-font-size", `${value}px`);
 }

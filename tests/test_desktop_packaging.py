@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import zipfile
 from pathlib import Path
@@ -55,6 +56,77 @@ def test_make_zip_packages_the_dist_folder(tmp_path, monkeypatch):
         names = set(handle.namelist())
     assert "Zgent/Zgent.exe" in names
     assert "Zgent/inner/data.bin" in names
+
+
+def test_write_update_manifest_contains_hash_and_size(tmp_path, monkeypatch):
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    archive = dist / "Zgent-9.9.9-win-x64.zip"
+    archive.write_bytes(b"payload")
+    monkeypatch.setattr(build_windows, "DIST", dist)
+
+    manifest = build_windows.write_update_manifest(
+        archive,
+        "9.9.9",
+        release_url="https://example.com/Zgent.zip",
+        notes="测试说明",
+        min_version="9.0.0",
+        channel="beta",
+    )
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    assert data["version"] == "9.9.9"
+    assert data["url"] == "https://example.com/Zgent.zip"
+    assert data["sha256"] == hashlib.sha256(b"payload").hexdigest()
+    assert data["size"] == len(b"payload")
+    assert data["notes"] == "测试说明"
+    assert data["min_version"] == "9.0.0"
+    assert data["channel"] == "beta"
+
+
+def test_write_default_update_config(tmp_path, monkeypatch):
+    dist = tmp_path / "dist"
+    (dist / "Zgent").mkdir(parents=True)
+    monkeypatch.setattr(build_windows, "DIST", dist)
+
+    target = build_windows.write_default_update_config(
+        False, "https://example.com/latest.json", "beta"
+    )
+    assert target is not None
+    data = json.loads(target.read_text(encoding="utf-8"))
+    assert data == {
+        "manifest_url": "https://example.com/latest.json",
+        "channel": "beta",
+    }
+    # onefile 不支持整目录替换，不写默认更新源。
+    assert build_windows.write_default_update_config(
+        True, "https://example.com/latest.json", "stable"
+    ) is None
+
+
+def test_prepare_home_copies_bundled_update_source(tmp_path, monkeypatch):
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "update.default.json").write_text(
+        json.dumps({"manifest_url": "https://example.com/latest.json", "channel": "stable"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("zgent.desktop._resource_root", lambda: bundle)
+
+    home = tmp_path / "home"
+    (home / ".zgent").mkdir(parents=True)
+    (home / ".zgent" / "settings.json").write_text("{}", encoding="utf-8")
+    _prepare_home(home)
+    data = json.loads((home / "update.json").read_text(encoding="utf-8"))
+    assert data["manifest_url"] == "https://example.com/latest.json"
+
+    # 用户已有的更新配置不会被发布包覆盖。
+    (home / "update.json").write_text(
+        json.dumps({"manifest_url": "https://mine.example/latest.json", "channel": "beta"}),
+        encoding="utf-8",
+    )
+    _prepare_home(home)
+    data = json.loads((home / "update.json").read_text(encoding="utf-8"))
+    assert data["manifest_url"] == "https://mine.example/latest.json"
 
 
 def test_clean_stale_archives_removes_old_zips(tmp_path, monkeypatch):

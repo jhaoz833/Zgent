@@ -8,7 +8,7 @@ Zgent 用 **Git 标签驱动**的发布：打一个 `v*` 标签，GitHub Actions
 1. **建仓库并推上去**
 
    ```bash
-   git remote add origin https://github.com/<你的账号>/Zgent.git
+   git remote add origin https://github.com/jhaoz833/Zgent.git
    git add -A
    git commit -m "feat: 0.3.0 上下文预算、用量统计与桌面打包链路"
    git push -u origin master
@@ -16,7 +16,7 @@ Zgent 用 **Git 标签驱动**的发布：打一个 `v*` 标签，GitHub Actions
 
 2. **改 README 里的占位符**
 
-   把 `README.md` 顶部徽章与「下载」一节里的 `YOUR_GITHUB_USERNAME` 换成你的账号名
+   README 顶部徽章与「下载」一节的链接已经指向 `jhaoz833/Zgent`；换账号时同步替换
    （全文 4 处），否则徽章图和下载链接会指向别人的仓库。
 
 3. **确认仓库设置**
@@ -49,7 +49,7 @@ git push origin master --tags
 
 流水线会**先按标签同步版本号**再构建，所以打标签前忘了改 `__init__.py` 也不会出错。
 
-发布完去 <https://github.com/<你的账号>/Zgent/releases> 确认产物能下载即可。
+发布完去 <https://github.com/jhaoz833/Zgent/releases> 确认产物能下载即可。
 
 ## 本地先验一遍
 

@@ -13,6 +13,9 @@ from .context import (
 )
 from .contracts import RunSpec, VerificationSpec
 from .events import Event
+from .intent.llm import LLMIntentAnalyzer
+from .intent.reading import IntentReading, reading_from_state
+from .intent.scorer import analyze_intent
 from .memory.evidence import Evidence, EvidenceStore
 from .memory.session import Session
 from .modes import (
@@ -144,6 +147,9 @@ class Agent:
         permission: str = DEFAULT_PERMISSION,
         run_mode: str = DEFAULT_RUN_MODE,
         allowed_tools: list[str] | None = None,
+        intent_analyzer: LLMIntentAnalyzer | None = None,
+        intent_thread: str = "",
+        intent_turns: int = 0,
     ) -> None:
         self.provider = provider
         self.tools = tools
@@ -176,6 +182,13 @@ class Agent:
         self._last_compaction: tuple[int, int] | None = None
         self._usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
         self._usage_estimated = False
+        # 意图面板：规则版立即出读数，模型版串行补一次。为 None 表示只出规则版。
+        self.intent_analyzer = intent_analyzer
+        self._intent_fallback: IntentReading | None = None
+        # 会话主线：跨轮存在，由调用方（server）按会话保存后传进来。
+        # 单轮意图每轮都变，主线才是「这段对话在干什么」。
+        self.intent_thread = intent_thread
+        self.intent_turns = max(0, int(intent_turns))
 
     async def run(self, user_input: str, spec: RunSpec | None = None) -> AsyncIterator[Event]:
         spec = spec or RunSpec(
@@ -241,6 +254,40 @@ class Agent:
                 "max_repairs": max_repairs,
             },
         )
+
+        # 意图面板：规则版读数立刻推出去，然后串行做一次模型版分析。
+        #
+        # 这里刻意不并发：本地单实例推理服务（LM Studio / Ollama / 本地大模型）
+        # 把请求排队处理，并与主循环抢同一个模型通道，并发出去的意图分析
+        # 必然等到主循环生成完才轮到自己，于是每轮都撞超时、永远退回规则版。
+        # 串行虽然多等一次短调用，但至少是真能跑通的。
+        self._intent_fallback = self._with_thread(self._rule_reading(user_input))
+        yield Event(
+            "intent",
+            {
+                "status": "analyzing" if self.intent_analyzer is not None else "ready",
+                "reading": self._intent_fallback.to_dict(),
+            },
+        )
+        if self.intent_analyzer is not None:
+            try:
+                reading = await self.intent_analyzer.analyze(
+                    user_input, self._intent_history(), self.intent_thread
+                )
+            except Exception as exc:
+                # 模型版失败时保留规则版，并写明原因，不把失败伪装成结论。
+                fallback = self._intent_fallback
+                fallback.fallback = f"{type(exc).__name__}: {exc}"
+                yield Event("intent", {"status": "ready", "reading": fallback.to_dict()})
+            else:
+                # 不再继承规则版的追问：规则版把这句话判成「补充校验」时，
+                # 它会按代码任务模板去要验证命令，而模型版可能觉得这是「了解现状」。
+                # 两个判断不一致时把规则版的追问接上去，得到的就是一条与用户
+                # 所问毫不相干的建议——模型版没给 ask 就干脆不显示这一块。
+                yield Event(
+                    "intent",
+                    {"status": "ready", "reading": self._with_thread(reading).to_dict()},
+                )
 
         verifier = self._verifier(spec)
         verification_ran = verifier is not None
@@ -423,6 +470,34 @@ class Agent:
                 "usage": _usage_payload(usage, usage_estimated),
             },
         )
+
+    def _rule_reading(self, goal: str) -> IntentReading:
+        """规则版读数：零延迟零成本，任何情况下都先有它兜底。"""
+        return reading_from_state(analyze_intent(goal))
+
+    def _with_thread(self, reading: IntentReading) -> IntentReading:
+        """把会话主线补到读数上。
+
+        模型没给主线时**沿用上一轮的主线**，而不是拿本轮短句顶替：
+        顶替会让主线每轮被覆盖一次，等于回到「没有主线」。
+        """
+        if not reading.thread:
+            reading.thread = self.intent_thread or reading.summary
+        reading.thread_turns = self.intent_turns + 1
+        return reading
+
+    def _intent_history(self) -> list[dict[str, str]]:
+        """给模型版带最近几句话，用于处理指代与追问。
+
+        当前这句已经进了 session，这里要排除掉，否则同一句话会在
+        prompt 里出现两次。
+        """
+        messages = self.session.messages[:-1] if self.session.messages else []
+        return [
+            {"role": message.role, "content": message.content}
+            for message in messages[-8:]
+            if message.role in {"user", "assistant"} and message.content
+        ]
 
     async def _fit_context(self, messages: list[Message], spec: RunSpec) -> FitResult:
         """按任务契约裁剪上下文；契约里没写预算就用实例上的默认预算。"""

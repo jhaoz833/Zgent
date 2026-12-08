@@ -54,18 +54,48 @@ def test_new_ui_hooks_are_present(html: str):
     for marker in (
         'id="newTask"',
         'id="projectList"',
-        'id="userEntry"',
         'id="modelTrigger"',
-        'id="effortTrigger"',
+        'id="mmEffort"',
         'id="permissionTrigger"',
         'id="runMode"',
         'id="ctxMeter"',
-        'id="webToggle"',
+        'id="ctxPop"',
+        'id="ctxInput"',
         'id="attachBtn"',
         'id="queue"',
         'id="palette"',
         'id="trailList"',
         'id="todoDock"',
+        'id="workspaceWelcome"',
+        'id="welcomeChoose"',
+        'id="userEntry"',
+        'id="userName"',
+        'id="userAvatar"',
+        'id="userLogout"',
+        'id="userPopover"',
+        'id="userSettings"',
+        'id="authGate"',
+        'id="authForm"',
+        'id="authEmail"',
+        'id="authPassword"',
+        'id="authConfirmRow"',
+        'id="authSubmit"',
+        'id="authReset"',
+        'id="settingsModal"',
+        'id="settingsFrame"',
+        'id="workspaceModal"',
+        'id="wsPath"',
+        'id="wsConfirm"',
+        'id="wsNative"',
+        'id="fileTree"',
+        'id="filesMeta"',
+        'id="filesCollapse"',
+        'id="filePreviewPane"',
+        'id="previewResizer"',
+        'id="benchResizer"',
+        'id="previewCopy"',
+        'id="previewWrap"',
+        'id="previewMarkdown"',
     ):
         assert marker in html, f"界面缺少 {marker}"
 
@@ -103,4 +133,35 @@ def test_service_worker_uses_network_first_for_assets():
     """改完前端必须刷新就能看到，否则老缓存会把新界面挡住。"""
     sw = (WEB / "sw.js").read_text(encoding="utf-8")
     assert "isShellAsset" in sw
-    assert "zgent-shell-v11" in sw
+    # 只校验缓存名符合版本化命名，不钉死具体版本号：每次改前端都会递增它，
+    # 断言写死版本会让这个测试变成"改了就红"的噪音。
+    assert re.search(r'const CACHE = "zgent-shell-v\d+"', sw)
+
+
+def test_workspace_groups_can_collapse():
+    """工作区分组必须能收起 / 展开会话列表，且状态持久化，否则左栏无法收缩。"""
+    rail = (WEB / "app-rail.js").read_text(encoding="utf-8")
+    boot = (WEB / "app-boot.js").read_text(encoding="utf-8")
+    assert 'data-act="toggle-group"' in rail, "工作区行缺少折叠箭头"
+    assert "function toggleGroupCollapse" in rail
+    assert "zgent.collapsedGroups" in rail, "收起状态没有持久化"
+    assert 'act === "toggle-group"' in boot, "点击箭头没有接上切换逻辑"
+    # 整行点击都应折叠 / 展开，而不是只认小箭头；切换工作区改由会话项或底部菜单承担。
+    assert "activateProject(id);" not in boot, "工作区整行点击应折叠而非切换工作区"
+
+
+def test_context_budget_is_editable_inline():
+    """点左下角徽标就能改预算，不必跳去设置页再跳回来。"""
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    for name in ("ctxPop", "ctxInput", "ctxPresets", "ctxPopSave", "ctxPopNow"):
+        assert f'id="{name}"' in html, f"上下文面板缺少 {name}"
+
+    core = (WEB / "app-core.js").read_text(encoding="utf-8")
+    assert "function saveCtxBudget" in core
+    assert "function toggleCtxPop" in core
+    # 保存必须真的写回后端，否则只是一次性的前端数字游戏
+    assert 'apiPost("/api/settings", { context_tokens: value })' in core
+
+    boot = (WEB / "app-boot.js").read_text(encoding="utf-8")
+    assert '$("ctxMeter").addEventListener' in boot
+    assert '$("ctxPopSave").addEventListener' in boot

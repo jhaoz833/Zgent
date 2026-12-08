@@ -964,7 +964,7 @@ Task: <编号和名称>
 ## 7. 常见坑
 
 1. `project_id_for` 是由路径计算出来的；改路径必须同步改 `project.id` 和 `active_id`。
-2. 复制 `.zgent` 时不要复制 `.zgent/workspace` 里可能很大的临时文件？本轮允许整体复制；如果太大，后续再排除 `workspace`。
+2. 复制 `.zgent` 时不要复制 `uploads` 里可能很大的临时文件；本轮允许整体复制，后续再按需排除。
 3. `DELETE ?purge=1` 不能删除项目根目录，只能删除 `.zgent`。
 4. 设置页新增 `id` 时先确认没有重复；`test_web_assets.py` 会检查 JS 引用的 id 是否存在。
 5. 改前端后如果浏览器仍显示旧样式，检查 `zgent/web/sw.js` 的缓存版本；只有确认是缓存问题时才改版本号。

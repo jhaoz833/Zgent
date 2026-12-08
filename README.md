@@ -1,20 +1,20 @@
 # Zgent
 
-[![CI](https://github.com/YOUR_GITHUB_USERNAME/Zgent/actions/workflows/ci.yml/badge.svg)](https://github.com/YOUR_GITHUB_USERNAME/Zgent/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/YOUR_GITHUB_USERNAME/Zgent)](https://github.com/YOUR_GITHUB_USERNAME/Zgent/releases/latest)
+[![CI](https://github.com/jhaoz833/Zgent/actions/workflows/ci.yml/badge.svg)](https://github.com/jhaoz833/Zgent/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/jhaoz833/Zgent)](https://github.com/jhaoz833/Zgent/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
 
 Zgent 是一个面向通用任务的轻量 Agent Harness。它不只依赖模型自身能力，而是把任务契约、工具调用、独立验收、有界修复、证据记忆和技能复用放进运行时，用来提升小模型在真实任务中的可靠性。
 
-> 上传到 GitHub 前，把上面徽章里的 `YOUR_GITHUB_USERNAME` 换成你的账号名即可（4 处）。
+> 仓库地址：`https://github.com/jhaoz833/Zgent`。如果 fork 到其他账号，记得同步这些链接。
 
 ## 下载
 
 **Windows 桌面版**（独立窗口应用，不需要装 Python）
 
-1. 打开 [Releases 页面](https://github.com/YOUR_GITHUB_USERNAME/Zgent/releases/latest)，下载 `Zgent-<版本>-win-x64.zip`；
-2. 解压后双击 `Zgent\Zgent.exe` 就能用；
+1. 打开 [Releases 页面](https://github.com/jhaoz833/Zgent/releases/latest)，下载 `Zgent-<版本>-win-x64.zip`；
+2. 解压后双击 `Zgent\Zgent.exe` 就能用；首次启动需要创建一个本地账户（邮箱 + 密码），之后每次打开需要登录；
 3. 想要桌面图标，双击解压目录里的 **`install-shortcut.bat`**——它会在桌面和开始菜单各建一个带图标的快捷方式（`remove-shortcut.bat` 负责移除）。
 
 > 需要系统里已有 **Microsoft Edge WebView2 Runtime**（Windows 10/11 一般自带；缺失时桌面版会明确提示，并可改用 `--browser` 走系统浏览器）。
@@ -32,7 +32,7 @@ zgent-web                  # 只开 Web 界面，浏览器访问 http://127.0.0.
 **从源码跑**
 
 ```bash
-git clone https://github.com/YOUR_GITHUB_USERNAME/Zgent.git
+git clone https://github.com/jhaoz833/Zgent.git
 cd Zgent
 pip install -e ".[desktop]"
 zgent-desktop
@@ -51,12 +51,12 @@ zgent-desktop
 
 ## 界面
 
-**左栏**：新建任务 · 项目列表 · 最近任务 · 底部用户入口。
+**左栏**：新建任务 · 工作区列表 · 最近任务 · 底部用户入口。
 
-- **项目**是运行时的一等概念：一个项目 = 一个工作区目录，各自拥有独立的会话、记忆、配置与 Agent 沙箱（都在 `<项目>/.zgent/` 下），切换项目整套跟着换。
-- 项目源码默认**只读**（`list_project` / `read_project_file` / `search_project` 三个工具），Agent 的产出物只写进自己的沙箱，不污染用户代码。
-- 想让 Agent 直接在项目目录里干活（建文件夹、改代码、跑测试）？在项目设置里打开「在项目里工作」即可——路径守卫防止逃出项目根，`.zgent/` 状态目录写保护，默认永远是关的。
-- 项目注册表 `projects.json` 放在应用级目录，桌面版与 Web 版共用一份。
+- **工作区**是运行时的一等概念：一个工作区 = 一个文件夹，各自拥有独立的会话、记忆与配置（都在 `<工作区>/.zgent/` 下），切换工作区整套跟着换。
+- 首次使用先选择工作文件夹；选中前输入框不可用。点左栏「工作区」右上角的 + 直接打开文件夹选择器，文件夹名自动作为显示名，不需要另外起名字。
+- Agent **直接在工作区目录里工作**：建文件夹、改代码、跑测试都发生在工作区根；路径守卫防止逃出工作区根，`.zgent/` 状态目录写保护。
+- 工作区注册表 `projects.json` 放在应用级目录，桌面版与 Web 版共用一份。
 
 **输入区**（四个标准件，都真的作用到运行上）：
 
@@ -73,9 +73,9 @@ zgent-desktop
 
 - **任务契约**：目标、约束、验收标准、步数、时长、修复次数、工具白名单。
 - **推理档位 / 权限模式 / 计划执行**：界面上的三个下拉，对应 RunSpec 里的 `effort` / `permission` / `run_mode`，不是装饰。
-- **多项目工作区**：每个项目独立的会话、记忆、配置与沙箱，项目源码默认只读、产出物隔离；也可按项目开启「在项目里工作」，让 Agent 直接在项目根目录建文件夹、写文件、跑命令（`.zgent/` 写保护 + 路径守卫）。
+- **多工作区**：每个工作区独立的会话、记忆与配置；Agent 直接在工作区目录建文件夹、写文件、跑命令（`.zgent/` 写保护 + 路径守卫）。
 - **统一工具网关**：参数校验、白名单、审批、超时、重试、输出截断。
-- **通用工具集**：联网搜索与网页抓取、隔离工作区文件读写、受限命令执行（需批准）、任务清单。
+- **通用工具集**：联网搜索与网页抓取、工作区文件读写、受限命令执行（需批准）、任务清单。
 - **独立验收**：确定性规则验收与可选模型 Reviewer。
 - **有界修复**：验收失败后把失败原因回灌，限制最大修复次数。
 - **上下文预算**：超出预算自动压缩（先裁旧工具输出，再丢最老轮次并留摘要）；模型报上下文超限时自动压缩重试。
@@ -84,7 +84,11 @@ zgent-desktop
 - **技能复用**：根据用户输入自动选择 `skills/*/SKILL.md`，也支持手动指定。
 - **任务引擎**：研究任务支持规划、执行、来源追踪、验收和恢复。
 - **代码闭环**：仓库快照、只读调查、结构化计划、补丁、沙箱测试、diff 交付。
-- **三栏工作台**：对话 + 右侧计划 / 工具 / 文件 / 验收面板，命令执行前在对话里直接批准或拒绝。
+- **三栏工作台**：对话 + 右侧意图 / 计划 / 工具 / 文件 / 验收面板，命令执行前在对话里直接批准或拒绝。
+- **意图读数**：输入后立即显示规则版意图，模型版分析随后覆盖面板；显示意图摘要、各维度把握、还没定下来的点、建议追问，降级时注明原因。规则版能区分「学习 / 了解 / 解释」这类自然语言任务与代码修改任务。模型版单轮一次短调用，输出压到 ~35 token；连续超时会自动收紧超时上限，不至于让慢模型每轮都等满。
+- **本地账户**：首次启动创建本机账户，密码加盐哈希；Windows 下 API Key 用 DPAPI 加密。
+- **多源搜索**：中文优先百度、英文优先 Bing，失败自动降级；搜索源与代理可在设置页配置。
+- **自动更新**：检查 `latest.json`、下载校验、退出后替换程序目录；支持稳定 / 测试渠道。
 - **桌面版**：PyInstaller 打包成独立窗口应用，构建后自动跑自检并产出分发包。
 - **评测**：固定任务集、策略对照、成功率/成本/意图指标，CLI 输出报告。
 
@@ -136,17 +140,14 @@ zgent -p "整理一份本地模型部署清单" \
 zgent -p "写一个 CSV 统计脚本并跑一遍自测"
 ```
 
-工具只作用于 `.zgent/workspace/`，源仓库不会被改动。命令执行默认需要终端确认；
+工具直接作用于当前工作区目录，命令执行默认需要终端确认；
 可信环境下可加 `--auto-approve`，只想保留联网与计算能力时加 `--no-tools`。
 
-想让 Agent 直接在当前项目目录里建文件夹、改代码、跑测试（而不是只写沙箱）：
-
 ```bash
-zgent -p "给 src/utils 加一个测试并跑通" --work-in-project
+zgent -p "给 src/utils 加一个测试并跑通"
 ```
 
-文件与命令工具直接落在项目根；越界路径照样拒绝，`.zgent/` 状态目录写保护。
-也可以在项目设置页里打开同样的开关（按项目记住，新项目默认关）。
+文件与命令工具直接落在工作区根；越界路径照样拒绝，`.zgent/` 状态目录写保护。
 
 ### 离线研究任务
 
@@ -226,25 +227,25 @@ python build_windows.py --install    # 构建完顺手建好快捷方式
 
 ## 运行时数据
 
-项目级状态（每个项目各一份，互不串台）：
+工作区级状态（每个工作区各一份，互不串台）：
 
 ```text
-<项目目录>/.zgent/
+<工作区>/.zgent/
   settings.json       模型与运行时配置
   settings.json.bak   上一版配置备份
   sessions/           对话历史
   memory/             证据记忆
-  workspace/          Agent 的隔离工作区（文件读写与命令执行都在这里）
+  uploads/            用户随消息上传的附件
   tasks/              任务状态、计划、验收、trace 与产物
   eval/runs/          评测结果
   profile/            用户信念与信号
 ```
 
-应用级状态（不随项目切换而移动）：
+应用级状态（不随工作区切换而移动）：
 
 ```text
 %LOCALAPPDATA%/Zgent/
-  projects.json       项目注册表（桌面版与 Web 版共用）
+  projects.json       工作区注册表（桌面版与 Web 版共用）
   logs/zgent.log      桌面版日志
 ```
 
@@ -254,7 +255,7 @@ python build_windows.py --install    # 构建完顺手建好快捷方式
 
 - 工具调用统一经过 `ToolGateway`，支持白名单与审批。
 - 任务可以使用 `allowed_tools` 限制模型可调用的工具。
-- 文件读写与命令执行默认被限制在 `.zgent/workspace/` 内，越界路径直接拒绝；开启「在项目里工作」后限制在项目根目录内，且 `.zgent/` 状态目录始终写保护。
+- 文件读写与命令执行限制在工作区根目录内，越界路径直接拒绝；`.zgent/` 状态目录始终写保护。
 - 命令执行需要用户批准（Web 端在对话里确认，CLI 端在终端确认），并带超时与进程树清理。
 - 代码任务默认只读，写文件必须显式启用 `--execute`。
 - 工具返回是外部数据，不是系统指令。
@@ -267,4 +268,4 @@ python -m pytest
 python -m compileall -q zgent tests
 ```
 
-新增测试覆盖：验证器、Agent 修复循环、工具网关、证据记忆、技能选择、任务修复、代码模板与评测 Web、上下文预算与压缩、用量统计、档位 / 权限 / 计划模式与多项目路由、「在项目里工作」与写保护、前端 id 引用与脚本语法。
+新增测试覆盖：验证器、Agent 修复循环、工具网关、证据记忆、技能选择、任务修复、代码模板与评测 Web、上下文预算与压缩、用量统计、档位 / 权限 / 计划模式与多工作区路由、工作区目录与写保护、前端 id 引用与脚本语法。

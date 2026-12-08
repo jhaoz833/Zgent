@@ -1,7 +1,7 @@
 """项目注册表：桌面端左侧「项目」列表的数据来源。
 
 一个项目 = 一个工作区目录。每个项目在各自的 ``<项目>/.zgent/`` 下拥有独立的
-会话、记忆、配置和 Agent 沙箱；注册表本身放在应用级目录，不随项目切换而移动。
+会话、记忆与配置；注册表本身放在应用级目录，不随项目切换而移动。
 
 注册表是纯 JSON，落盘即可，没有数据库。
 """
@@ -103,10 +103,13 @@ class ProjectRegistry:
             "active": self.active_id,
             "projects": [project.to_dict() for project in self.projects],
         }
-        self.path.write_text(
+        # 先写临时文件再原子替换：进程中断时不会留下半截注册表。
+        temp = self.path.with_name(self.path.name + ".tmp")
+        temp.write_text(
             json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
+        os.replace(temp, self.path)
 
     # ------------------------------------------------------------------ 查询
 

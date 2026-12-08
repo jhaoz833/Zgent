@@ -306,7 +306,11 @@ def test_server_cancels_running_task(tmp_path: Path):
 
 
 def test_server_streams_events_and_resolves_approval(tmp_path: Path):
-    server = ZgentServer(("127.0.0.1", 0), Config(workspace=tmp_path, provider="mock"))
+    # 意图面板默认开启，会先用同一个 provider 跑一次意图分析；这里的 provider
+    # 是预设脚本，多消耗一次就会让主循环拿错响应。本测试只验证审批流程，
+    # 因此显式关掉意图面板——意图分析本身由 test_intent_panel.py 覆盖。
+    config = Config(workspace=tmp_path, provider="mock", intent_panel=False)
+    server = ZgentServer(("127.0.0.1", 0), config)
     server.state.provider = _CommandProvider()
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()

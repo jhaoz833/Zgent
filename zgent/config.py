@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .secrets import protect, unprotect
+
 SETTINGS_REL = Path(".zgent") / "settings.json"
 _SETTING_KEYS = (
     "provider",
@@ -21,11 +23,13 @@ _SETTING_KEYS = (
     "context_tokens",
     "include_usage",
     "send_reasoning_effort",
-    "work_in_project",
     "default_effort",
     "default_permission",
     "default_run_mode",
     "default_web",
+    "intent_panel",
+    "intent_timeout",
+    "upload_max_mb",
 )
 
 
@@ -143,11 +147,11 @@ def _load_dotenv(path: Path) -> None:
 
 
 def _coerce(key: str, value: Any) -> Any:
-    if key in {"temperature", "timeout"}:
+    if key in {"temperature", "timeout", "intent_timeout"}:
         return float(value)
-    if key in {"max_steps", "max_tokens", "context_tokens"}:
+    if key in {"max_steps", "max_tokens", "context_tokens", "upload_max_mb"}:
         return int(value) if value is not None else None
-    if key in {"include_usage", "send_reasoning_effort", "work_in_project", "default_web"}:
+    if key in {"include_usage", "send_reasoning_effort", "default_web", "intent_panel"}:
         if isinstance(value, bool):
             return value
         return str(value).strip().lower() in {"1", "true", "yes", "on"}
@@ -192,7 +196,7 @@ def read_app_settings(app_dir: Path) -> dict[str, Any]:
             "name": str(item.get("name") or pid),
             "provider": str(item.get("provider") or "openai"),
             "base_url": str(item.get("base_url") or ""),
-            "api_key": str(item.get("api_key") or ""),
+            "api_key": unprotect(str(item.get("api_key") or "")),
         })
     default_id = str(data.get("default_provider_id") or "")
     if default_id and not any(item["id"] == default_id for item in providers):
@@ -203,9 +207,14 @@ def read_app_settings(app_dir: Path) -> dict[str, Any]:
 def write_app_settings(app_dir: Path, data: dict[str, Any]) -> Path:
     path = app_settings_path(app_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
+    providers = []
+    for item in data.get("providers") or []:
+        row = dict(item)
+        row["api_key"] = protect(str(row.get("api_key") or ""))
+        providers.append(row)
     payload = {
         "version": 1,
-        "providers": data.get("providers") or [],
+        "providers": providers,
         "default_provider_id": str(data.get("default_provider_id") or ""),
     }
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -257,16 +266,20 @@ class Config:
     # 是否把推理档位透传给模型服务（reasoning_effort）。很多 OpenAI 兼容
     # 服务不认这个参数，所以默认关着，档位只影响 harness 侧的执行预算。
     send_reasoning_effort: bool = False
-    # 允许 Agent 直接在项目目录里工作（建文件夹、写文件、跑命令），
-    # 而不是只写 .zgent/workspace 沙箱。按项目手动开启；.zgent/ 状态目录
-    # 始终受写保护，路径守卫防止逃出项目根。默认关，保持“不污染仓库”。
-    work_in_project: bool = False
     # 项目默认档位 / 权限 / 运行模式 / 联网开关：设置页保存，前端按项目读取。
     default_effort: str = "medium"
     default_permission: str = "smart"
     default_run_mode: str = "act"
     default_web: bool = True
-    # 当前项目目录：会话、记忆、配置、Agent 沙箱都挂在它下面。
+    # 意图面板：开启后每轮串行调一次模型做意图分析，再进主循环。
+    # 关掉只出规则版读数，不多花一次调用，也不多等。
+    intent_panel: bool = True
+    # 意图分析的单次超时。本地大模型吐一段 JSON 可能要几秒到十几秒，
+    # 这里给足；串行执行，所以这个值直接等于首字延迟的上限。
+    intent_timeout: float = 15.0
+    # 单个附件的大小上限（MB）。附件会整份读进内存再落盘，所以不能无限大。
+    upload_max_mb: int = 25
+    # 当前项目目录：Agent 直接在这里读写文件、跑命令。
     workspace: Path = field(default_factory=Path.cwd)
     # 应用级状态根：项目注册表放在这里，不随项目切换而移动。
     app_dir: Path | None = None
@@ -290,6 +303,10 @@ class Config:
             send_reasoning_effort=str(
                 env.get("ZGENT_SEND_REASONING_EFFORT", env.get("ZGENT_REASONING_EFFORT", "0"))
             ).strip().lower() in {"1", "true", "yes", "on"},
+            intent_panel=str(env.get("ZGENT_INTENT_PANEL", "1")).strip().lower()
+            in {"1", "true", "yes", "on"},
+            intent_timeout=float(env.get("ZGENT_INTENT_TIMEOUT", "15")),
+            upload_max_mb=int(env.get("ZGENT_UPLOAD_MAX_MB", "25")),
             workspace=ws,
             app_dir=app,
         )        # 设置页写入的 .zgent/settings.json 优先级高于 .env 与环境变量。
@@ -305,7 +322,7 @@ class Config:
     def for_project(self, project_dir: Path) -> "Config":
         """派生一个指向别的项目的配置。
 
-        项目级状态（会话 / 记忆 / 配置 / 沙箱）都落在项目目录自己的 .zgent/ 下，
+        项目级状态（会话 / 记忆 / 配置）都落在项目目录自己的 .zgent/ 下，
         应用级根（项目注册表）保持不变。
 
         目标项目还没有自己的 settings.json 时，沿用当前这套模型配置——
@@ -330,6 +347,9 @@ class Config:
         derived.default_permission = self.default_permission
         derived.default_run_mode = self.default_run_mode
         derived.default_web = self.default_web
+        derived.intent_panel = self.intent_panel
+        derived.intent_timeout = self.intent_timeout
+        derived.upload_max_mb = self.upload_max_mb
         return apply_provider_profile(derived)
 
     @staticmethod
@@ -342,16 +362,33 @@ class Config:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return {}
-        return data if isinstance(data, dict) else {}
+        if not isinstance(data, dict):
+            return {}
+        if "api_key" in data:
+            data["api_key"] = unprotect(str(data.get("api_key") or ""))
+        return data
 
     def to_settings(self) -> dict[str, Any]:
         return {key: getattr(self, key) for key in _SETTING_KEYS}
 
-    def save_settings(self) -> Path:
+    def save_settings(self, only: set[str] | None = None) -> Path:
+        """写项目配置。
+
+        `only` 给出"用户这次真正改动的键"。未列出的键如果文件里已有旧值，
+        就沿用旧值而不是把内存里的当前默认写进去——否则一次保存就会把当时
+        所有默认值固化，后续升级默认值时这批老项目永远拿不到新值。
+        """
+        payload = self.to_settings()
+        if only is not None:
+            existing = self.read_settings(self.workspace)
+            for key in list(payload):
+                if key not in only and key in existing:
+                    payload[key] = existing[key]
+        payload["api_key"] = protect(str(payload.get("api_key") or ""))
         path = self.state_dir / "settings.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(
-            json.dumps(self.to_settings(), ensure_ascii=False, indent=2) + "\n",
+            json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
         return path
@@ -366,7 +403,7 @@ class Config:
 
     @property
     def state_dir(self) -> Path:
-        """项目级状态根：会话、记忆、配置、Agent 沙箱都在这里。"""
+        """项目级状态根：会话、记忆、配置与附件都在这里。"""
         return self.workspace / ".zgent"
 
     @property

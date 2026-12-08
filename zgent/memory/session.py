@@ -28,8 +28,13 @@ class Session:
     def load(cls, path: Path) -> "Session":
         session = cls(id=path.stem, path=path)
         for line in path.read_text(encoding="utf-8").splitlines():
-            if line.strip():
+            if not line.strip():
+                continue
+            try:
                 session.messages.append(Message.from_dict(json.loads(line)))
+            except (json.JSONDecodeError, TypeError, ValueError, KeyError):
+                # 单行写坏（断电、磁盘满）不应该让整个会话打不开。
+                continue
         return session
 
     @classmethod
@@ -92,14 +97,25 @@ class Session:
         self.title_path.write_text(clean, encoding="utf-8")
 
 
-def list_sessions(sessions_dir: Path) -> list[dict[str, Any]]:
-    """按最近更新排序的会话摘要，供 Web 侧历史列表使用。"""
+def list_sessions(sessions_dir: Path, limit: int | None = None) -> list[dict[str, Any]]:
+    """按最近更新排序的会话摘要，供 Web 侧历史列表使用。
+
+    limit 只读取最近更新的若干会话文件，避免列全部工作区时反复解析磁盘。
+    """
     if not sessions_dir.exists():
         return []
-    items: list[dict[str, Any]] = []
+    paths: list[tuple[float, Path]] = []
     for path in sessions_dir.glob("*.jsonl"):
         try:
-            stat = path.stat()
+            paths.append((path.stat().st_mtime, path))
+        except OSError:
+            continue
+    paths.sort(key=lambda item: item[0], reverse=True)
+    if limit is not None and limit > 0:
+        paths = paths[:limit]
+    items: list[dict[str, Any]] = []
+    for updated_at, path in paths:
+        try:
             session = Session.load(path)
         except (OSError, ValueError, json.JSONDecodeError):
             continue
@@ -118,8 +134,7 @@ def list_sessions(sessions_dir: Path) -> list[dict[str, Any]]:
             "id": session.id,
             "title": session.title(),
             "preview": preview,
-            "updated_at": stat.st_mtime,
+            "updated_at": updated_at,
             "message_count": count,
         })
-    items.sort(key=lambda item: item["updated_at"], reverse=True)
     return items

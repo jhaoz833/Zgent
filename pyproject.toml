@@ -8,7 +8,7 @@ version = "0.4.0"
 description = "General-purpose agent harness: task contract, tool gateway, isolated workspace, verification"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = ["httpx>=0.27"]
+dependencies = ["httpx>=0.28"]
 license = { file = "LICENSE" }
 keywords = ["agent", "harness", "llm", "tool-calling", "verification"]
 classifiers = [

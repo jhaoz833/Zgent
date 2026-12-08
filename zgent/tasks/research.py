@@ -103,7 +103,9 @@ class ResearchTemplate:
             return []
         urls = [item["url"] for item in results if isinstance(item, dict) and item.get("url")]
         existing = {item.id for item in task.plan.steps} if task.plan else set()
-        wanted = urls[: max(task.spec.min_sources, 3)]
+        # 多抓两个：个别站点会 403/超时，留出损耗余量，避免来源数刚好不够。
+        budget = max(1, task.spec.max_steps - len(task.plan.steps)) if task.plan else 5
+        wanted = urls[: min(max(task.spec.min_sources + 2, 5), budget)]
         steps: list[Step] = []
         for index, url in enumerate(wanted, 1):
             step_id = f"f{index}"

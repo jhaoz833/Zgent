@@ -25,8 +25,10 @@ class ToolPolicy:
 DEFAULT_POLICIES: dict[str, ToolPolicy] = {
     "now": ToolPolicy(timeout=5.0, max_attempts=1),
     "calc": ToolPolicy(timeout=5.0, max_attempts=1),
-    "fetch": ToolPolicy(timeout=30.0, output_limit=6000),
-    "web_search": ToolPolicy(timeout=30.0, output_limit=6000),
+    # 搜索和抓网页内部已经有多源降级与超时预算，网关层不再重复重试，
+    # 否则被墙时会变成 3 × 25 秒的长等待。
+    "fetch": ToolPolicy(timeout=25.0, output_limit=6000, max_attempts=1, retryable=False),
+    "web_search": ToolPolicy(timeout=25.0, output_limit=6000, max_attempts=1, retryable=False),
     "list_files": ToolPolicy(timeout=10.0, max_attempts=1, retryable=False),
     "read_file": ToolPolicy(timeout=15.0, max_attempts=1, retryable=False),
     "search_files": ToolPolicy(timeout=30.0, max_attempts=1, retryable=False),

@@ -7,7 +7,9 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -15,10 +17,12 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlparse
 
 import httpx
 
+from . import __version__
+from .auth import SESSION_COOKIE, SESSION_TTL, AuthError, LocalAccounts
 from .config import (
     PROVIDER_PRESETS,
     Config,
@@ -31,6 +35,7 @@ from .config import (
 )
 from .context import ContextBudget
 from .events import Event
+from .intent.llm import LLMIntentAnalyzer
 from .loop import Agent, build_system_prompt
 from .memory.evidence import EvidenceStore
 from .memory.session import Session, list_sessions
@@ -55,7 +60,9 @@ from .providers import MockProvider, OpenAICompatProvider
 from .skills import load_skills
 from .tools.builtin import build_tools
 from .tools.gateway import ToolGateway
+from .tools.search import SearchSettings, configure_search, run_search
 from .tools.todo import TodoList
+from .updater import UpdateError, Updater
 from .workspace import EXCLUDED_DIRS, Workspace
 
 def _resource_dir() -> Path:
@@ -88,9 +95,43 @@ ICON_512 = WEB_DIR / "icon-512.png"
 APPROVAL_TIMEOUT = 180.0
 MAX_TREE_ENTRIES = 800
 MAX_PREVIEW_BYTES = 256 * 1024
-MAX_UPLOAD_BYTES = 400 * 1024
-# 数据清理只允许动 .zgent/ 下这四个运行时目录，其余一律拒绝。
-_DATA_CLEAN_TARGETS = ("sessions", "memory", "workspace", "tasks")
+MAX_IMAGE_BYTES = 4 * 1024 * 1024
+MAX_PDF_BYTES = 8 * 1024 * 1024
+IMAGE_MIME_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
+    ".ico": "image/x-icon",
+    ".svg": "image/svg+xml",
+}
+# 附件实际大小由项目设置 upload_max_mb 决定（默认 25 MB），这里是兜底硬上限：
+# 附件要整份读进内存、再 base64 传输，再大就不是「给 Agent 的参考文件」而是把工作区当网盘。
+MAX_UPLOAD_BYTES = 100 * 1024 * 1024
+
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".svg", ".avif", ".tif", ".tiff"}
+
+
+def classify_upload(name: str, data: bytes) -> str:
+    """把附件分成 text / image / binary。
+
+    分型不是为了拒绝，而是为了在注入 system prompt 时说真话：
+    文本可以直接 read_file；图片和二进制读进模型只会得到乱码，必须明确告诉它「你看不了」，
+    否则它会假装读过、开始编造内容。
+    """
+    if Path(name).suffix.lower() in IMAGE_SUFFIXES:
+        return "image"
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return "binary"
+    return "text"
+
+
+# 数据清理只允许动 .zgent/ 下这几个运行时目录，其余一律拒绝。
+_DATA_CLEAN_TARGETS = ("sessions", "memory", "tasks")
 WEB_TOOLS = {"web_search", "fetch"}
 
 
@@ -120,7 +161,7 @@ def make_provider(config: Config):
 
 
 class AppState:
-    """一个项目的运行时状态：会话、记忆、配置、能力包、Agent 沙箱。"""
+    """一个项目的运行时状态：会话、记忆、配置、能力包与技能。"""
 
     def __init__(self, config: Config, project: Project | None = None) -> None:
         self.config = config
@@ -133,10 +174,14 @@ class AppState:
         self.approvals: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Future]] = {}
         self.running: dict[str, dict[str, Any]] = {}
         self.usage: dict[str, dict[str, Any]] = {}
+        # 意图分析的"体能"记录：连续超时说明这套服务跟不上，后续轮次自动缩短上限，
+        # 不该让每个用户都为一次永远等不满的调用反复付 15 秒。
+        self.intent_health: dict[str, int] = {"timeouts": 0}
+        # 会话主线：session_id -> {"thread": str, "turns": int}。
+        # 单轮意图每轮都变，主线才是「这段对话在做什么」，必须跨轮记住。
+        self.intent_threads: dict[str, dict[str, Any]] = {}
         self.lock = threading.Lock()
-        self.agent_root = config.state_dir / "workspace"
-        self.agent_root.mkdir(parents=True, exist_ok=True)
-        self.agent_workspace = Workspace(self.agent_root)
+        config.state_dir.mkdir(parents=True, exist_ok=True)
 
     @property
     def project_id(self) -> str:
@@ -152,17 +197,50 @@ class AppState:
 
     @property
     def work_root(self) -> Path:
-        """Agent 实际工作的根目录：开了「在项目里工作」就是项目根，否则是沙箱。"""
-        if self.config.work_in_project:
-            project = Path(self.config.workspace)
-            if project.is_dir():
-                return project
-        return self.agent_root
+        """Agent 的工作根目录：就是项目目录本身。"""
+        return Path(self.config.workspace)
 
     @property
     def work_workspace(self) -> Workspace:
-        """文件面板用的工作区视图，指向 work_root。"""
-        return Workspace(self.work_root)
+        """文件面板用的工作区视图，.zgent/ 状态目录写保护。"""
+        return Workspace(self.work_root, write_blocklist=(".zgent",))
+
+    def intent_thread(self, session_id: str) -> dict[str, Any]:
+        return self.intent_threads.get(session_id) or {"thread": "", "turns": 0}
+
+    def remember_intent(self, session: Session, reading: dict[str, Any]) -> None:
+        """记住本轮读数与会话主线，并追加落盘。
+
+        落盘不只是持久化：每轮的「本轮意图 + 当时的主线」是分析意图演化的原始样本，
+        没有这条流水，主线和轮次的关系只能事后猜。
+        """
+        kind = ""
+        for item in reading.get("dimensions") or []:
+            if item.get("name") == "change_kind":
+                kind = str(item.get("value") or "")
+                break
+        record = {
+            "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "thread": str(reading.get("thread") or ""),
+            "turns": int(reading.get("thread_turns") or 0),
+            "summary": str(reading.get("summary") or ""),
+            "kind": kind,
+            "confidence": round(float(reading.get("confidence") or 0), 4),
+            "source": str(reading.get("source") or ""),
+        }
+        with self.lock:
+            self.intent_threads[session.id] = {
+                "thread": record["thread"],
+                "turns": record["turns"],
+            }
+        try:
+            path = self.config.state_dir / "intent" / f"{session.id}.jsonl"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+        except OSError:
+            # 落盘失败不影响面板显示，下一轮仍能用内存里的主线。
+            pass
 
     def record_usage(self, session_id: str, payload: dict[str, Any]) -> None:
         """累计每个会话的 token 用量，工作台用来显示这一轮花了多少。"""
@@ -194,7 +272,8 @@ class AppState:
     def tool_catalog(self) -> list[dict[str, Any]]:
         """工具清单只读，构造一次即可复用。"""
         if not hasattr(self, "_tool_catalog"):
-            registry = build_tools(self.agent_root, TodoList())
+            root = self.work_root if self.work_root.is_dir() else None
+            registry = build_tools(root, TodoList(), project_dir=self.config.workspace)
             self._tool_catalog = ToolGateway(registry).describe()
         return self._tool_catalog
 
@@ -214,14 +293,19 @@ class AppState:
             "context_tokens": config.context_tokens,
             "include_usage": config.include_usage,
             "send_reasoning_effort": config.send_reasoning_effort,
-            "work_in_project": config.work_in_project,
             "project": self.project.to_dict() if self.project else {},
+            "needs_workspace": self.project is None,
             "default_effort": config.default_effort,
             "default_permission": config.default_permission,
             "default_run_mode": config.default_run_mode,
             "default_web": config.default_web,
-            "work_root": str(self.work_root),
-            "workspace": str(config.workspace),
+            "intent_panel": config.intent_panel,
+            "intent_timeout": config.intent_timeout,
+            "upload_max_mb": config.upload_max_mb,
+            "work_root": str(self.work_root) if self.project else "",
+            "workspace": str(config.workspace) if self.project else "",
+            "version": __version__,
+            "data_dir": str(config.app_state_dir),
             "source": config.settings_source,
             "backup_available": config.settings_path.with_suffix(".json.bak").exists(),
             "presets": PROVIDER_PRESETS,
@@ -342,26 +426,268 @@ def _tree_entries(root: Path, limit: int = MAX_TREE_ENTRIES) -> list[dict[str, A
     return entries[:limit]
 
 
-class ProjectManager:
-    """按项目切换运行时状态。
+WINDOWS_FOLDER_PICKER_SCRIPT = r"""param(
+    [string]$OutFile,
+    [string]$Title = "选择工作文件夹",
+    [switch]$SelfTest
+)
+$ErrorActionPreference = 'Stop'
 
-    每个项目一套独立的 AppState：会话、配置、记忆、Agent 沙箱都不串。
-    项目注册表放在应用级目录，不随项目切换而移动。
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class ZgentFolderPicker
+{
+    [ComImport, Guid("42f85136-db7e-439c-85f1-e4075d135fc8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IFileDialog
+    {
+        [PreserveSig] int Show(IntPtr parent);
+        void SetFileTypes(uint cFileTypes, IntPtr rgFilterSpec);
+        void SetFileTypeIndex(uint iFileType);
+        void GetFileTypeIndex(out uint piFileType);
+        void Advise(IntPtr pfde, out uint pdwCookie);
+        void Unadvise(uint dwCookie);
+        void SetOptions(uint fos);
+        void GetOptions(out uint pfos);
+        void SetDefaultFolder(IShellItem psi);
+        void SetFolder(IShellItem psi);
+        void GetFolder(out IShellItem ppsi);
+        void GetCurrentSelection(out IShellItem ppsi);
+        void SetFileName([MarshalAs(UnmanagedType.LPWStr)] string pszName);
+        void GetFileName([MarshalAs(UnmanagedType.LPWStr)] out string pszName);
+        void SetTitle([MarshalAs(UnmanagedType.LPWStr)] string pszTitle);
+        void SetOkButtonLabel([MarshalAs(UnmanagedType.LPWStr)] string pszText);
+        void SetFileNameLabel([MarshalAs(UnmanagedType.LPWStr)] string pszLabel);
+        void GetResult(out IShellItem ppsi);
+        void AddPlace(IShellItem psi, int fdap);
+        void SetDefaultExtension([MarshalAs(UnmanagedType.LPWStr)] string pszDefaultExtension);
+        void Close(int hr);
+        void SetClientGuid(ref Guid guid);
+        void ClearClientData();
+        void SetFilter(IntPtr pFilter);
+    }
+
+    [ComImport, Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IShellItem
+    {
+        void BindToHandler(IntPtr pbc, ref Guid bhid, ref Guid riid, out IntPtr ppv);
+        void GetParent(out IShellItem ppsi);
+        void GetDisplayName(uint sigdnName, out IntPtr ppszName);
+        void GetAttributes(uint sfgaoMask, out uint psfgaoAttribs);
+        void Compare(IShellItem psi, uint hint, out int piOrder);
+    }
+
+    [ComImport, Guid("DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7")]
+    private class FileOpenDialog { }
+
+    private const uint Options = 0x00000020u | 0x00000040u | 0x00000800u; // 选文件夹 | 只允许文件系统 | 路径必须存在
+
+    public static void SelfCheck()
+    {
+        var dialog = (IFileDialog)new FileOpenDialog();
+        dialog.SetOptions(Options);
+        dialog.SetTitle("check");
+    }
+
+    public static string Pick(string title)
+    {
+        var dialog = (IFileDialog)new FileOpenDialog();
+        dialog.SetOptions(Options);
+        if (!string.IsNullOrEmpty(title)) dialog.SetTitle(title);
+        dialog.SetOkButtonLabel("选择此文件夹");
+        int hr = dialog.Show(IntPtr.Zero);
+        if (hr == unchecked((int)0x800704C7)) return null; // 用户取消
+        if (hr != 0) Marshal.ThrowExceptionForHR(hr);
+        IShellItem item;
+        dialog.GetResult(out item);
+        IntPtr pointer;
+        item.GetDisplayName(0x80058000u, out pointer); // SIGDN_FILESYSPATH
+        try { return Marshal.PtrToStringUni(pointer); }
+        finally { Marshal.FreeCoTaskMem(pointer); }
+    }
+}
+'@
+
+if ($SelfTest) {
+    [ZgentFolderPicker]::SelfCheck()
+    [IO.File]::WriteAllText($OutFile, "ok", (New-Object System.Text.UTF8Encoding($false)))
+    exit 0
+}
+
+$selected = [ZgentFolderPicker]::Pick($Title)
+if ($selected) {
+    [IO.File]::WriteAllText($OutFile, $selected, (New-Object System.Text.UTF8Encoding($false)))
+}
+"""
+
+
+def _choose_folder_dialog(title: str = "选择项目文件夹") -> str:
+    """打开本机原生文件夹选择器；取消返回空字符串，平台不支持时抛 RuntimeError。
+
+    Web 版和桌面版共用同一个本地服务，所以由服务端调用系统对话框，
+    浏览器端只需要拿返回的绝对路径。Windows 使用 IFileOpenDialog（资源管理器样式），
+    而不是老式的 Shell.Application.BrowseForFolder 文件夹树。
+    """
+    if os.name == "nt":
+        workdir = Path(tempfile.mkdtemp(prefix="zgent-folder-"))
+        script = workdir / "picker.ps1"
+        target = workdir / "selected.txt"
+        try:
+            # 带 BOM 写出，保证 Windows PowerShell 5.1 按 UTF-8 解析中文。
+            script.write_text(WINDOWS_FOLDER_PICKER_SCRIPT, encoding="utf-8-sig")
+            try:
+                completed = subprocess.run(
+                    [
+                        "powershell", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass",
+                        "-File", str(script), str(target), title,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=300,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+            except FileNotFoundError as exc:
+                raise RuntimeError("未找到 PowerShell，无法打开文件夹选择器") from exc
+            if completed.returncode != 0:
+                raise RuntimeError(completed.stderr.strip() or "文件夹选择器启动失败")
+            picked = target.read_text(encoding="utf-8").strip() if target.exists() else ""
+            if picked and not Path(picked).is_dir():
+                raise RuntimeError(f"选择的文件夹不存在：{picked}")
+            return picked
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
+    if sys.platform == "darwin":
+        try:
+            completed = subprocess.run(
+                ["osascript", "-e", f'POSIX path of (choose folder with prompt "{title}")'],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=300,
+            )
+        except FileNotFoundError as exc:
+            raise RuntimeError("未找到 osascript，无法打开文件夹选择器") from exc
+        picked = completed.stdout.strip() if completed.returncode == 0 else ""
+        if picked and not Path(picked).is_dir():
+            raise RuntimeError(f"选择的文件夹不存在：{picked}")
+        return picked
+    # Linux：优先 zenity，退而求其次 kdialog。两者都没有就明确报错。
+    commands = [
+        ["zenity", "--file-selection", "--directory", f"--title={title}"],
+        ["kdialog", "--getexistingdirectory", str(Path.home()), f"--title={title}"],
+    ]
+    for argv in commands:
+        try:
+            completed = subprocess.run(
+                argv,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=300,
+            )
+        except FileNotFoundError:
+            continue
+        picked = completed.stdout.strip() if completed.returncode == 0 else ""
+        if picked and not Path(picked).is_dir():
+            raise RuntimeError(f"选择的文件夹不存在：{picked}")
+        return picked
+    raise RuntimeError("未找到 zenity 或 kdialog，请手动输入文件夹路径")
+
+
+# ------------------------------------------------ 内置目录浏览（不依赖系统对话框）
+# 浏览器安全模型拿不到本地绝对路径；系统对话框又依赖 PowerShell/桌面会话，
+# 在打包、无桌面、不同登录会话下都可能失效。这里由本地服务直接列目录，
+# 前端做应用内选择器，路径来源不再依赖任何外部进程。
+
+_DIR_LIST_LIMIT = 500
+
+
+def _is_loopback_host(host: str) -> bool:
+    return host in {"127.0.0.1", "::1", "localhost"}
+
+
+def normalize_path_input(raw: str) -> Path:
+    """把用户输入的路径清洗成 Path：去引号、空白，展开 ~ 与 %VAR%。"""
+    text = str(raw or "").strip()
+    while len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
+        text = text[1:-1].strip()
+    text = os.path.expandvars(os.path.expanduser(text))
+    if not text:
+        raise ValueError("请输入文件夹路径")
+    return Path(text)
+
+
+def _root_entries() -> list[dict[str, str]]:
+    """选择器的快捷入口：盘符 + 主目录。用 GetLogicalDrives 避免探测坏盘卡顿。"""
+    roots: list[dict[str, str]] = []
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            mask = ctypes.windll.kernel32.GetLogicalDrives()
+            for index in range(26):
+                if mask & (1 << index):
+                    letter = chr(65 + index)
+                    roots.append({"name": f"{letter}:", "path": f"{letter}:\\"})
+        except Exception:
+            pass
+    if not roots:
+        roots.append({"name": "/", "path": "/"})
+    home = str(Path.home())
+    if all(row["path"] != home for row in roots):
+        roots.append({"name": "主目录", "path": home})
+    return roots
+
+
+def _list_subdirs(target: Path) -> tuple[list[dict[str, str]], bool]:
+    """列出直接子目录，按名称排序；返回 (条目, 是否被截断)。"""
+    entries: list[dict[str, str]] = []
+    with os.scandir(target) as iterator:
+        for entry in iterator:
+            try:
+                if not entry.is_dir():
+                    continue
+            except OSError:
+                continue
+            entries.append({"name": entry.name, "path": entry.path})
+    entries.sort(key=lambda row: row["name"].casefold())
+    truncated = len(entries) > _DIR_LIST_LIMIT
+    return entries[:_DIR_LIST_LIMIT], truncated
+
+
+class ProjectManager:
+    """按工作区切换运行时状态。
+
+    每个工作区一套独立的 AppState：会话、配置、记忆都不串。
+    工作区注册表放在应用级目录，不随工作区切换而移动。
     """
 
-    def __init__(self, base: Config) -> None:
+    def __init__(self, base: Config, auto_add: bool = True) -> None:
         self.base = base
+        self.auto_add = auto_add
         self.registry = ProjectRegistry.load(base.app_state_dir)
         self._states: dict[str, AppState] = {}
-        if not self.registry.projects:
+        self._placeholder: AppState | None = None
+        if auto_add and not self.registry.projects:
             self.registry.add(base.workspace)
             self.registry.set_active(self.registry.projects[0].id)
             self.registry.save()
 
     # ------------------------------------------------------------------ 取状态
 
+    def placeholder(self) -> AppState:
+        """没有选中工作区时的临时状态：只用于设置页等只读接口。"""
+        if self._placeholder is None:
+            self._placeholder = AppState(self.base, project=None)
+        return self._placeholder
+
     def state(self, project_id: str | None = None) -> AppState:
-        """拿到指定项目（缺省为当前项目）的运行时状态。"""
+        """拿到指定工作区（缺省为当前工作区）的运行时状态。"""
         target = project_id or self.registry.active_id
         if target and target in self._states:
             return self._states[target]
@@ -369,10 +695,13 @@ class ProjectManager:
         if project is None:
             project = self.registry.active
         if project is None:
-            # 注册表空了：退回启动目录，保证服务还能用。
-            project = self.registry.add(self.base.workspace)
-            self.registry.set_active(project.id)
-            self.registry.save()
+            if self.auto_add:
+                # 兼容旧行为：测试/自检默认把启动目录当成第一个工作区。
+                project = self.registry.add(self.base.workspace)
+                self.registry.set_active(project.id)
+                self.registry.save()
+            else:
+                return self.placeholder()
         config = self.base.for_project(Path(project.path))
         state = AppState(config, project=project)
         self._states[project.id] = state
@@ -392,10 +721,34 @@ class ProjectManager:
             "active": self.registry.active_id,
         }
 
+    def any_running(self) -> bool:
+        """是否有工作区仍在跑任务；更新安装前用它做忙碌保护。"""
+        return any(bool(state.running) for state in self._states.values())
+
+    def session_groups(self, limit: int = 30) -> list[dict[str, Any]]:
+        """每个工作区带一小组最近会话，供左栏按工作区嵌套渲染。"""
+        groups: list[dict[str, Any]] = []
+        for project in self.registry.list():
+            sessions: list[dict[str, Any]] = []
+            if not project.missing:
+                try:
+                    config = self.base.for_project(Path(project.path))
+                    sessions = list_sessions(config.sessions_dir, limit=limit)
+                except (OSError, ValueError):
+                    sessions = []
+            groups.append({
+                **project.to_dict(),
+                "active": project.id == self.registry.active_id,
+                "sessions": sessions,
+            })
+        return groups
+
     def add(self, path: Path, name: str = "") -> dict[str, Any]:
         """登记新项目：复制当前项目的配置过去，免得每次都要重填密钥。"""
         current = self.state()
         project = self.registry.add(path, name)
+        if not self.registry.active_id:
+            self.registry.set_active(project.id)
         if project.id not in self._states:
             target_settings = Path(project.path) / ".zgent" / "settings.json"
             source_settings = current.config.settings_path
@@ -412,6 +765,8 @@ class ProjectManager:
         """在 parent 下新建项目目录并登记；配置沿用当前项目。"""
         current = self.state()
         project = self.registry.create(parent, name)
+        if not self.registry.active_id:
+            self.registry.set_active(project.id)
         if project.id not in self._states:
             target_settings = Path(project.path) / ".zgent" / "settings.json"
             source_settings = current.config.settings_path
@@ -491,9 +846,21 @@ def _dir_stats(path: Path) -> dict[str, Any]:
 class ZgentServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address: tuple[str, int], config: Config) -> None:
+    def __init__(
+        self,
+        address: tuple[str, int],
+        config: Config,
+        auto_add_workspace: bool = True,
+    ) -> None:
         super().__init__(address, Handler)
-        self.projects = ProjectManager(config)
+        self.projects = ProjectManager(config, auto_add=auto_add_workspace)
+        # 本地账户放在应用级状态目录，所有工作区共用一份。
+        self.accounts = LocalAccounts(config.app_state_dir)
+        # 自动更新配置与暂存包也放在应用级目录。
+        self.updater = Updater(config.app_state_dir)
+        # 搜索源顺序与代理同样是应用级配置。
+        self.search_settings = SearchSettings(config.app_state_dir)
+        configure_search(self.search_settings.payload())
 
     @property
     def state(self) -> AppState:
@@ -501,6 +868,34 @@ class ZgentServer(ThreadingHTTPServer):
         return self.projects.state()
 
     def bootstrap(self, session_id: str | None = None, project_id: str | None = None) -> dict[str, Any]:
+        if self.projects.registry.active is None:
+            state = self.projects.state(project_id)
+            return {
+                "model": state.model_label,
+                "workspace": "",
+                "work_root": "",
+                "project": {},
+                "projects": self.projects.payload(),
+                "session": "",
+                "running": False,
+                "messages": [],
+                "todos": None,
+                "tools": [],
+                "usage": None,
+                "context_tokens": state.config.context_tokens,
+                "provider": state.config.provider,
+                "defaults": {
+                    "effort": state.config.default_effort,
+                    "permission": state.config.default_permission,
+                    "run_mode": state.config.default_run_mode,
+                    "web": state.config.default_web,
+                },
+                "skills": [
+                    {"name": skill.name, "description": skill.description}
+                    for skill in state.skills.values()
+                ],
+                "needs_workspace": True,
+            }
         state = self.projects.state(project_id)
         # 优先恢复页面记住的会话；其次接着上次聊过的会话，避免刷新就丢上下文。
         session = state.load_session(session_id) if session_id else None
@@ -520,9 +915,7 @@ class ZgentServer(ThreadingHTTPServer):
         return {
             "model": state.model_label,
             "workspace": str(state.config.workspace),
-            "agent_root": str(state.agent_root),
             "work_root": str(state.work_root),
-            "work_in_project": bool(state.config.work_in_project),
             "project": state.project.to_dict() if state.project else {},
             "projects": self.projects.payload(),
             "session": session.id,
@@ -543,6 +936,7 @@ class ZgentServer(ThreadingHTTPServer):
                 {"name": skill.name, "description": skill.description}
                 for skill in state.skills.values()
             ],
+            "needs_workspace": False,
         }
 
 
@@ -552,11 +946,18 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         return
 
-    def _send_json(self, data: dict[str, Any], status: int = 200) -> None:
+    def _send_json(
+        self,
+        data: dict[str, Any],
+        status: int = 200,
+        headers: dict[str, str] | None = None,
+    ) -> None:
         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
         self.end_headers()
         self.wfile.write(body)
 
@@ -580,9 +981,153 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    # ---------------------------------------------------------------- 本地账户
+    @staticmethod
+    def _header_host(value: str) -> str:
+        text = (value or "").strip().lower()
+        if text.startswith("["):
+            end = text.find("]")
+            return text[: end + 1] if end != -1 else text
+        return text.split(":")[0]
+
+    def _host_allowed(self) -> bool:
+        """绑定在回环地址时只接受回环 Host，挡住 DNS rebinding。"""
+        bind_host = str(self.server.server_address[0]) if self.server.server_address else ""
+        if not _is_loopback_host(bind_host):
+            return True
+        hostname = self._header_host(self.headers.get("Host") or "")
+        return hostname in {"127.0.0.1", "localhost", "::1", "[::1]"}
+
+    def _origin_allowed(self) -> bool:
+        """状态变更请求校验 Origin / Sec-Fetch-Site，挡住跨站表单和 fetch。"""
+        origin = (self.headers.get("Origin") or "").strip()
+        hostname = self._header_host(self.headers.get("Host") or "")
+        if origin:
+            if origin.lower() == "null":
+                return False
+            parsed = urlparse(origin)
+            if parsed.scheme not in {"http", "https"}:
+                return False
+            origin_host = (parsed.hostname or "").lower()
+            if origin_host != hostname:
+                loopback = {"127.0.0.1", "localhost", "::1"}
+                if not (origin_host in loopback and hostname in loopback):
+                    return False
+        fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if fetch_site and fetch_site not in {"same-origin", "none"}:
+            return False
+        return True
+
+    def _session_token(self) -> str:
+        """优先读 Authorization，其次读会话 Cookie。"""
+        header = self.headers.get("Authorization") or ""
+        if header.lower().startswith("bearer "):
+            return header[7:].strip()
+        raw = self.headers.get("Cookie") or ""
+        for part in raw.split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == SESSION_COOKIE:
+                return value.strip()
+        return ""
+
+    @staticmethod
+    def _session_cookie(token: str, max_age: int = SESSION_TTL) -> str:
+        return (
+            f"{SESSION_COOKIE}={token}; Path=/; HttpOnly; "
+            f"SameSite=Lax; Max-Age={max_age}"
+        )
+
+    def _client_is_loopback(self) -> bool:
+        host = self.client_address[0] if self.client_address else ""
+        return _is_loopback_host(host)
+
+    def _auth_guard(self) -> bool:
+        """有账户时所有业务 API 必须带有效会话；首次设置阶段保持开放。"""
+        accounts = self.server.accounts
+        if not accounts.has_account():
+            return True
+        if accounts.account_for_token(self._session_token()) is not None:
+            return True
+        self._send_json({"error": "请先登录", "code": "unauthorized"}, 401)
+        return False
+
+    def _handle_auth(self, route: str, payload: dict[str, Any]) -> None:
+        accounts = self.server.accounts
+        if route == "/api/auth/register":
+            if not self._client_is_loopback():
+                self._send_json({"error": "请在本机完成首次账户创建"}, 403)
+                return
+            try:
+                account, token = accounts.register(
+                    str(payload.get("email") or ""),
+                    str(payload.get("password") or ""),
+                )
+            except AuthError as exc:
+                self._send_json({"error": str(exc), "code": exc.code}, exc.status)
+                return
+            self._send_json(
+                {"account": account},
+                headers={"Set-Cookie": self._session_cookie(token)},
+            )
+            return
+        if route == "/api/auth/login":
+            try:
+                account, token = accounts.login(
+                    str(payload.get("email") or ""),
+                    str(payload.get("password") or ""),
+                )
+            except AuthError as exc:
+                self._send_json({"error": str(exc), "code": exc.code}, exc.status)
+                return
+            self._send_json(
+                {"account": account},
+                headers={"Set-Cookie": self._session_cookie(token)},
+            )
+            return
+        if route == "/api/auth/logout":
+            accounts.logout(self._session_token())
+            self._send_json(
+                {"ok": True},
+                headers={"Set-Cookie": self._session_cookie("", 0)},
+            )
+            return
+        if route == "/api/auth/password":
+            try:
+                account = accounts.change_password(
+                    self._session_token(),
+                    str(payload.get("current") or ""),
+                    str(payload.get("next") or ""),
+                )
+            except AuthError as exc:
+                self._send_json({"error": str(exc), "code": exc.code}, exc.status)
+                return
+            self._send_json({"account": account})
+            return
+        if route == "/api/auth/reset":
+            if not self._client_is_loopback():
+                self._send_json({"error": "只允许在本机重置账户"}, 403)
+                return
+            if str(payload.get("confirm") or "") != "reset":
+                self._send_json({"error": "缺少确认参数", "code": "confirm_required"}, 400)
+                return
+            accounts.reset()
+            self._send_json(
+                {"ok": True},
+                headers={"Set-Cookie": self._session_cookie("", 0)},
+            )
+            return
+        self._send_json({"error": "not found"}, 404)
+
     def do_GET(self) -> None:
         route, _, query = self.path.partition("?")
         params = parse_qs(query)
+        if not self._host_allowed():
+            self._send_json({"error": "请求来源不被允许", "code": "host_rejected"}, 403)
+            return
+        # 静态页面始终可读：登录遮挡层需要先加载出来。
+        if route.startswith("/api/") and not route.startswith("/api/auth/"):
+            if not self._auth_guard():
+                return
         project_id = (params.get("project") or [None])[0]
         state = self.server.projects.state(project_id)
         if route in {"/", "/index.html"}:
@@ -613,10 +1158,21 @@ class Handler(BaseHTTPRequestHandler):
             self._send_file(ICON_192)
         elif route == "/icon-512.png":
             self._send_file(ICON_512)
+        elif route == "/api/auth/status":
+            self._send_json(self.server.accounts.status(self._session_token()))
+        elif route == "/api/update/status":
+            self._send_json(self.server.updater.payload())
+        elif route == "/api/search/settings":
+            self._send_json({
+                **self.server.search_settings.payload(),
+                "available": ["baidu", "bing", "duckduckgo"],
+            })
         elif route == "/api/settings":
             self._send_json(state.settings_payload())
         elif route == "/api/projects":
             self._send_json(self.server.projects.payload())
+        elif route == "/api/fs/dirs":
+            self._list_directories(params)
         elif route == "/api/providers":
             self._send_json(self._providers_payload())
         elif route == "/api/data/stats":
@@ -646,9 +1202,12 @@ class Handler(BaseHTTPRequestHandler):
             requested = (params.get("session") or [None])[0]
             self._send_json(self.server.bootstrap(requested, project_id))
         elif route == "/api/tools":
-            self._send_json({"tools": state.tool_catalog()})
+            self._send_json({"tools": [] if state.project is None else state.tool_catalog()})
         elif route == "/api/sessions":
-            self._send_json({"sessions": list_sessions(state.config.sessions_dir)})
+            sessions = [] if state.project is None else list_sessions(state.config.sessions_dir)
+            self._send_json({"sessions": sessions})
+        elif route == "/api/sessions/all":
+            self._send_json({"groups": self.server.projects.session_groups()})
         elif route.startswith("/api/sessions/") and route.endswith("/export"):
             session_id = route[len("/api/sessions/") : -len("/export")]
             session = state.load_session(session_id)
@@ -675,9 +1234,14 @@ class Handler(BaseHTTPRequestHandler):
                     "messages": _visible_messages(session),
                 })
         elif route == "/api/files":
+            if state.project is None:
+                self._send_json({"root": "", "entries": [], "truncated": False})
+                return
+            entries = _tree_entries(state.work_root)
             self._send_json({
                 "root": str(state.work_root),
-                "entries": _tree_entries(state.work_root),
+                "entries": entries,
+                "truncated": len(entries) >= MAX_TREE_ENTRIES,
             })
         elif route == "/api/file":
             relative = (params.get("path") or [""])[0]
@@ -687,8 +1251,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def _read_workspace_file(self, relative: str, state: AppState | None = None) -> None:
         state = state or self.server.state
+        if state.project is None:
+            self._send_json({"error": "请先选择一个工作区"}, 409)
+            return
         if not relative:
             self._send_json({"error": "缺少 path 参数"}, 400)
+            return
+        normalized = relative.replace("\\", "/").strip()
+        while normalized.startswith("./"):
+            normalized = normalized[2:]
+        if normalized == ".zgent" or normalized.startswith(".zgent/"):
+            self._send_json({"error": "状态目录不允许预览"}, 403)
             return
         try:
             target = state.work_workspace.resolve(relative)
@@ -699,24 +1272,67 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({"error": "文件不存在"}, 404)
             return
         try:
+            stat = target.stat()
+            suffix = target.suffix.lower()
+            if suffix in IMAGE_MIME_TYPES and stat.st_size <= MAX_IMAGE_BYTES:
+                raw = target.read_bytes()
+                mime = IMAGE_MIME_TYPES[suffix]
+                self._send_json({
+                    "path": relative,
+                    "size": stat.st_size,
+                    "modified_at": stat.st_mtime,
+                    "truncated": False,
+                    "kind": "image",
+                    "mime": mime,
+                    "data_url": f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}",
+                })
+                return
+            if suffix == ".pdf" and stat.st_size <= MAX_PDF_BYTES:
+                raw = target.read_bytes()
+                self._send_json({
+                    "path": relative,
+                    "size": stat.st_size,
+                    "modified_at": stat.st_mtime,
+                    "truncated": False,
+                    "kind": "pdf",
+                    "mime": "application/pdf",
+                    "data_url": f"data:application/pdf;base64,{base64.b64encode(raw).decode('ascii')}",
+                })
+                return
             raw = target.read_bytes()[:MAX_PREVIEW_BYTES]
-            text = raw.decode("utf-8")
-        except UnicodeDecodeError:
-            self._send_json({"error": "二进制文件，不支持预览"}, 415)
-            return
         except OSError as exc:
             self._send_json({"error": f"读取失败：{exc}"}, 500)
             return
+        if b"\x00" in raw:
+            self._send_json({
+                "path": relative,
+                "size": stat.st_size,
+                "modified_at": stat.st_mtime,
+                "truncated": False,
+                "kind": "binary",
+                "message": "二进制文件，暂不支持预览",
+            })
+            return
+        # 截断可能切在 UTF-8 多字节字符中间，用 replace 兜底，避免误判为二进制。
+        text = raw.decode("utf-8", errors="replace")
+        if text.startswith("\ufeff"):
+            text = text[1:]
         self._send_json({
             "path": relative,
-            "size": target.stat().st_size,
-            "truncated": target.stat().st_size > MAX_PREVIEW_BYTES,
+            "size": stat.st_size,
+            "modified_at": stat.st_mtime,
+            "truncated": stat.st_size > MAX_PREVIEW_BYTES,
+            "kind": "text",
+            "language": suffix.lstrip("."),
             "content": text,
         })
 
 
     def do_POST(self) -> None:
         route = self.path.split("?", 1)[0]
+        if not self._host_allowed() or not self._origin_allowed():
+            self._send_json({"error": "跨站请求被拒绝", "code": "origin_rejected"}, 403)
+            return
         length = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(length) if length else b"{}"
         try:
@@ -728,12 +1344,23 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({"error": "bad payload"}, 400)
             return
 
+        if route.startswith("/api/auth/"):
+            self._handle_auth(route, payload)
+            return
+        if not self._auth_guard():
+            return
+
         project_id = str(payload.get("project") or "") or None
         state = self.server.projects.state(project_id)
 
         if route == "/api/session":
+            if state.project is None:
+                self._send_json({"error": "请先选择一个工作区"}, 409)
+                return
             session = state.create_session()
             self._send_json({"session": session.id})
+        elif route == "/api/dialog/directory":
+            self._choose_directory()
         elif route == "/api/projects":
             self._add_project(payload)
         elif route == "/api/projects/activate":
@@ -780,6 +1407,47 @@ class Handler(BaseHTTPRequestHandler):
             self._reset_settings(state)
         elif route == "/api/settings/restore":
             self._restore_settings(state)
+        elif route == "/api/search/settings":
+            try:
+                data = self.server.search_settings.save(
+                    payload.get("providers"),
+                    payload.get("proxy"),
+                )
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, 400)
+                return
+            configure_search(data)
+            self._send_json({**data, "available": ["baidu", "bing", "duckduckgo"]})
+        elif route == "/api/search/test":
+            query = str(payload.get("query") or "").strip() or "人工智能 市场规模"
+            try:
+                results = json.loads(asyncio.run(run_search(query, 5)))
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, 502)
+                return
+            self._send_json({"query": query, "results": results})
+        elif route == "/api/update/check":
+            try:
+                data = self.server.updater.start_check(
+                    manifest_url=payload.get("manifest_url") if "manifest_url" in payload else None,
+                    channel=payload.get("channel") if "channel" in payload else None,
+                )
+            except UpdateError as exc:
+                self._send_json({"error": str(exc)}, 400)
+                return
+            self._send_json(data)
+        elif route == "/api/update/download":
+            self._send_json(self.server.updater.start_download())
+        elif route == "/api/update/apply":
+            if self.server.projects.any_running():
+                self._send_json({"error": "还有任务在运行，请先停止或等待完成再更新"}, 409)
+                return
+            try:
+                self.server.updater.apply()
+            except UpdateError as exc:
+                self._send_json({"error": str(exc)}, 400)
+                return
+            self._send_json({"ok": True})
         else:
             self._send_json({"error": "not found"}, 404)
 
@@ -789,6 +1457,11 @@ class Handler(BaseHTTPRequestHandler):
         项目源码目录永远不删。
         """
         route, _, query = self.path.partition("?")
+        if not self._host_allowed() or not self._origin_allowed():
+            self._send_json({"error": "跨站请求被拒绝", "code": "origin_rejected"}, 403)
+            return
+        if not self._auth_guard():
+            return
         provider = re.fullmatch(r"/api/providers/([^/]+)", route)
         if provider:
             self._delete_provider(provider.group(1))
@@ -821,6 +1494,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_PATCH(self) -> None:
         """只支持一件事：改 /api/projects/{id} 的名字或路径。"""
         route = self.path.split("?", 1)[0]
+        if not self._host_allowed() or not self._origin_allowed():
+            self._send_json({"error": "跨站请求被拒绝", "code": "origin_rejected"}, 403)
+            return
+        if not self._auth_guard():
+            return
         match = re.fullmatch(r"/api/projects/([0-9a-f]{6,32})", route)
         if not match:
             self._send_json({"error": "not found"}, 404)
@@ -852,6 +1530,81 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._send_json({"project": project, **self.server.projects.payload()})
 
+    def _list_directories(self, params: dict[str, list[str]]) -> None:
+        """应用内目录浏览器：只列目录，不读文件；仅限本机调用。"""
+        host = self.client_address[0] if self.client_address else ""
+        if not _is_loopback_host(host):
+            self._send_json({"error": "只允许本机浏览文件夹"}, 403)
+            return
+        raw = (params.get("path") or [""])[0]
+        if not raw.strip():
+            self._send_json({
+                "path": "",
+                "parent": "",
+                "home": str(Path.home()),
+                "roots": _root_entries(),
+                "entries": [],
+                "truncated": False,
+            })
+            return
+        try:
+            target = normalize_path_input(raw)
+        except ValueError as exc:
+            self._send_json({"error": str(exc)}, 400)
+            return
+        if not target.exists():
+            self._send_json(
+                {"error": f"目录不存在：{target}", "code": "not_found", "path": str(target)},
+                404,
+            )
+            return
+        if not target.is_dir():
+            self._send_json(
+                {"error": f"这不是文件夹：{target}", "code": "not_dir", "path": str(target)},
+                400,
+            )
+            return
+        try:
+            target = target.resolve()
+            entries, truncated = _list_subdirs(target)
+        except PermissionError:
+            self._send_json(
+                {"error": f"没有权限读取：{target}", "code": "denied", "path": str(target)},
+                403,
+            )
+            return
+        except OSError as exc:
+            self._send_json(
+                {"error": f"读取目录失败：{exc}", "code": "os_error", "path": str(target)},
+                500,
+            )
+            return
+        parent = str(target.parent) if target.parent != target else ""
+        self._send_json({
+            "path": str(target),
+            "parent": parent,
+            "home": str(Path.home()),
+            "roots": _root_entries(),
+            "entries": entries,
+            "truncated": truncated,
+        })
+
+    def _choose_directory(self) -> None:
+        """本机原生文件夹选择器：只允许 loopback 客户端调用。"""
+        host = self.client_address[0] if self.client_address else ""
+        if not _is_loopback_host(host):
+            self._send_json({"error": "只允许本机使用文件夹选择器"}, 403)
+            return
+        try:
+            path = _choose_folder_dialog()
+        except RuntimeError as exc:
+            self._send_json({"error": str(exc)}, 501)
+            return
+        except Exception as exc:
+            self._send_json({"error": f"打开文件夹选择器失败：{exc}"}, 500)
+            return
+        self._send_json({"path": path, "cancelled": not bool(path)})
+
     def _add_project(self, payload: dict[str, Any]) -> None:
         """登记一个新项目：attach 已有目录（默认），或 create 新建目录。"""
         mode = str(payload.get("mode") or "attach").strip().lower()
@@ -861,8 +1614,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json({"error": "缺少父目录"}, 400)
                 return
             try:
+                parent = normalize_path_input(raw_parent)
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, 400)
+                return
+            try:
                 project = self.server.projects.create(
-                    Path(raw_parent).expanduser(), str(payload.get("name") or "")
+                    parent, str(payload.get("name") or "")
                 )
             except (ValueError, NotADirectoryError) as exc:
                 self._send_json({"error": str(exc)}, 400)
@@ -873,16 +1631,23 @@ class Handler(BaseHTTPRequestHandler):
         if not raw_path:
             self._send_json({"error": "缺少项目路径"}, 400)
             return
-        target = Path(raw_path).expanduser()
-        if not target.is_dir():
+        try:
+            target = normalize_path_input(raw_path)
+        except ValueError as exc:
+            self._send_json({"error": str(exc)}, 400)
+            return
+        if not target.exists():
             self._send_json({"error": f"目录不存在：{target}"}, 400)
+            return
+        if not target.is_dir():
+            self._send_json({"error": f"这不是文件夹：{target}"}, 400)
             return
         name = sanitize_name(str(payload.get("name") or ""), target.name or "项目")
         project = self.server.projects.add(target, name)
         self._send_json({"project": project, **self.server.projects.payload()})
 
     def _activate_project(self, payload: dict[str, Any]) -> None:
-        """切换当前项目：会话、配置、记忆、沙箱整套跟着换。"""
+        """切换当前项目：会话、配置、记忆整套跟着换。"""
         project_id = str(payload.get("id") or "").strip()
         if not project_id:
             self._send_json({"error": "缺少项目 id"}, 400)
@@ -950,7 +1715,14 @@ class Handler(BaseHTTPRequestHandler):
         })
 
     def _upload(self, payload: dict[str, Any], state: AppState) -> None:
-        """把附件写进 Agent 沙箱，路径按当前工作根换算，Agent 可直接 read_file。"""
+        """把附件写进项目 .zgent/uploads。
+
+        文本类 Agent 可直接 read_file；图片与其它二进制也允许上传（用户要在文件面板
+        预览、或作为素材放进工作区），但注入提示时会标注成「读不出内容」。
+        """
+        if state.project is None:
+            self._send_json({"error": "请先选择一个工作区"}, 409)
+            return
         name = str(payload.get("name") or "").strip()
         raw = payload.get("content_base64")
         if not name or not isinstance(raw, str):
@@ -964,17 +1736,17 @@ class Handler(BaseHTTPRequestHandler):
         if not data:
             self._send_json({"error": "文件是空的"}, 400)
             return
-        if len(data) > MAX_UPLOAD_BYTES:
-            self._send_json({"error": f"文件超过上限（{MAX_UPLOAD_BYTES // 1024} KB）"}, 413)
-            return
-        try:
-            data.decode("utf-8")
-        except UnicodeDecodeError:
-            self._send_json({"error": "暂时只支持文本类文件（txt / md / csv / json / 代码等）"}, 415)
+
+        limit = min(max(1, int(state.config.upload_max_mb)) * 1024 * 1024, MAX_UPLOAD_BYTES)
+        if len(data) > limit:
+            self._send_json(
+                {"error": f"文件超过上限（{limit // (1024 * 1024)} MB），可在设置里调整"}, 413
+            )
             return
 
+        kind = classify_upload(name, data)
         safe = re.sub(r"[^\w.\-]+", "_", Path(name).name)[:80] or "file.txt"
-        uploads = state.agent_root / "uploads"
+        uploads = state.config.state_dir / "uploads"
         uploads.mkdir(parents=True, exist_ok=True)
         target = uploads / f"{time.strftime('%H%M%S')}-{safe}"
         try:
@@ -984,12 +1756,15 @@ class Handler(BaseHTTPRequestHandler):
             return
         root = state.work_root
         relative = target.relative_to(root).as_posix() if root in target.parents else str(target)
-        self._send_json({
+        result = {
             "name": safe,
             "path": relative,
             "size": len(data),
-            "lines": data.decode("utf-8").count("\n") + 1,
-        })
+            "kind": kind,
+        }
+        if kind == "text":
+            result["lines"] = data.decode("utf-8").count("\n") + 1
+        self._send_json(result)
 
     def _cancel_run(self, payload: dict[str, Any]) -> None:
         """跨线程取消正在运行的任务：从另一个标签页或刷新后的页面都能停。"""
@@ -1140,19 +1915,29 @@ class Handler(BaseHTTPRequestHandler):
     # ---------------------------------------------------------- 数据与日志统计
 
     def _data_stats(self, state: AppState) -> dict[str, Any]:
+        logs = {"path": str(self._app_dir() / "logs" / "zgent.log")}
+        if state.project is None:
+            return {
+                "sessions": {"count": 0, "bytes": 0},
+                "memory": {"count": 0, "bytes": 0},
+                "tasks": {"count": 0, "bytes": 0},
+                "logs": logs,
+            }
         state_dir = state.config.state_dir
         return {
             "sessions": _dir_stats(state_dir / "sessions"),
             "memory": _dir_stats(state_dir / "memory"),
-            "workspace": _dir_stats(state_dir / "workspace"),
             "tasks": _dir_stats(state_dir / "tasks"),
-            "logs": {"path": str(self._app_dir() / "logs" / "zgent.log")},
+            "logs": logs,
         }
 
     def _clean_data(self, payload: dict[str, Any], state: AppState) -> None:
         """只允许清理 .zgent/ 下四个运行时目录，且 confirm 必须为 true。"""
         if payload.get("confirm") is not True:
             self._send_json({"error": "清理需要确认：请传 confirm: true"}, 400)
+            return
+        if state.project is None:
+            self._send_json({"error": "请先选择一个工作区"}, 409)
             return
         if state.running:
             self._send_json({"error": "有任务正在运行，不能清理数据"}, 409)
@@ -1198,7 +1983,7 @@ class Handler(BaseHTTPRequestHandler):
             if raw is None or raw == "":
                 return None if nullable else default
             try:
-                value = float(raw) if key in {"temperature", "timeout"} else int(raw)
+                value = float(raw) if key in {"temperature", "timeout", "intent_timeout"} else int(raw)
             except (TypeError, ValueError):
                 raise ValueError(f"{key} 不是有效数字")
             if value < low or value > high:
@@ -1211,6 +1996,8 @@ class Handler(BaseHTTPRequestHandler):
             max_tokens = number("max_tokens", current.max_tokens, 1, 200000, nullable=True)
             timeout = number("timeout", current.timeout, 1, 3600)
             context_tokens = number("context_tokens", current.context_tokens, 512, 1000000)
+            intent_timeout = number("intent_timeout", current.intent_timeout, 1, 120)
+            upload_max_mb = number("upload_max_mb", current.upload_max_mb, 1, 100)
         except ValueError as exc:
             self._send_json({"error": str(exc)}, 400)
             return
@@ -1226,12 +2013,6 @@ class Handler(BaseHTTPRequestHandler):
             send_effort = send_effort.strip().lower() in {"1", "true", "yes", "on"}
         if not isinstance(send_effort, bool):
             send_effort = current.send_reasoning_effort
-
-        work_in_project = payload.get("work_in_project")
-        if isinstance(work_in_project, str):
-            work_in_project = work_in_project.strip().lower() in {"1", "true", "yes", "on"}
-        if not isinstance(work_in_project, bool):
-            work_in_project = current.work_in_project
 
         default_effort = str(payload.get("default_effort") or current.default_effort).strip().lower()
         if default_effort not in EFFORT_LEVELS:
@@ -1250,6 +2031,12 @@ class Handler(BaseHTTPRequestHandler):
             default_web = default_web.strip().lower() in {"1", "true", "yes", "on"}
         if not isinstance(default_web, bool):
             default_web = current.default_web
+
+        intent_panel = payload.get("intent_panel")
+        if isinstance(intent_panel, str):
+            intent_panel = intent_panel.strip().lower() in {"1", "true", "yes", "on"}
+        if not isinstance(intent_panel, bool):
+            intent_panel = current.intent_panel
 
         if "provider_id" in payload:
             provider_id = str(payload.get("provider_id") or "").strip()
@@ -1285,11 +2072,13 @@ class Handler(BaseHTTPRequestHandler):
             context_tokens=context_tokens,
             include_usage=include_usage,
             send_reasoning_effort=send_effort,
-            work_in_project=work_in_project,
             default_effort=default_effort,
             default_permission=default_permission,
             default_run_mode=default_run_mode,
             default_web=default_web,
+            intent_panel=intent_panel,
+            intent_timeout=intent_timeout,
+            upload_max_mb=upload_max_mb,
             workspace=current.workspace,
             app_dir=current.app_dir,
         )
@@ -1308,7 +2097,8 @@ class Handler(BaseHTTPRequestHandler):
         if provider_id:
             config.api_key = ""
         try:
-            path = config.save_settings()
+            # 只把这次真正改动的键写回文件，避免把当前默认值固化进老项目。
+            path = config.save_settings(only=set(payload) & set(config.to_settings()))
         except OSError as exc:
             config.api_key = runtime_key
             self._send_json({"error": f"写入设置失败：{exc}"}, 500)
@@ -1420,7 +2210,7 @@ class Handler(BaseHTTPRequestHandler):
         for key in (
             "provider", "provider_id", "base_url", "model", "api_key", "temperature",
             "max_steps", "max_tokens", "timeout", "context_tokens", "include_usage",
-            "send_reasoning_effort", "work_in_project", "default_effort",
+            "send_reasoning_effort", "default_effort",
             "default_permission", "default_run_mode", "default_web",
         ):
             if key in data and data[key] is not None:
@@ -1449,6 +2239,9 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         state = self.server.projects.state(str(payload.get("project") or "") or None)
+        if state.project is None:
+            self._send_json({"error": "请先选择一个工作区"}, 409)
+            return
         session = state.session(payload.get("session"))
         skill = state.skills.get(payload.get("skill") or "")
         with state.lock:
@@ -1479,6 +2272,7 @@ class Handler(BaseHTTPRequestHandler):
                 "name": str(item.get("name") or ""),
                 "path": str(item.get("path") or ""),
                 "size": int(item.get("size") or 0),
+                "kind": str(item.get("kind") or ""),
             }
             for item in (payload.get("attachments") or [])
             if isinstance(item, dict) and str(item.get("path") or "").strip()
@@ -1561,11 +2355,11 @@ class Handler(BaseHTTPRequestHandler):
             return approved
 
         todos = state.todos_for(session.id)
+        work_root = state.work_root
         registry = build_tools(
-            state.agent_root,
+            work_root if work_root.is_dir() else None,
             todos,
             project_dir=state.config.workspace,
-            work_in_project=state.config.work_in_project,
         )
         provider = state.provider
         with_effort = getattr(provider, "with_effort", None)
@@ -1574,14 +2368,28 @@ class Handler(BaseHTTPRequestHandler):
         system_prompt = build_system_prompt(skill, str(state.work_root))
         if attachments:
             # 附件只进系统提示，不改用户消息原文：会话记录里看到的还是用户自己打的字。
-            listing = "\n".join(
-                f"- {item['path']}（{item['name']}，{item['size']} 字节）" for item in attachments
-            )
-            system_prompt += (
-                "\n\n# 本轮附件\n"
-                "用户随消息附带了下列文件，已经放进工作区，需要内容时直接用 read_file 读取：\n"
-                f"{listing}"
-            )
+            readable = [item for item in attachments if item.get("kind") in {"", "text"}]
+            opaque = [item for item in attachments if item.get("kind") not in {"", "text"}]
+            if readable:
+                listing = "\n".join(
+                    f"- {item['path']}（{item['name']}，{item['size']} 字节）" for item in readable
+                )
+                system_prompt += (
+                    "\n\n# 本轮附件\n"
+                    "用户随消息附带了下列文件，已经放进工作区，需要内容时直接用 read_file 读取：\n"
+                    f"{listing}"
+                )
+            if opaque:
+                listing = "\n".join(
+                    f"- {item['path']}（{item['name']}，{item['size']} 字节）" for item in opaque
+                )
+                system_prompt += (
+                    "\n\n# 本轮非文本附件\n"
+                    "下列文件已放进工作区，但它们是图片或二进制，read_file 读不出可用的内容：\n"
+                    f"{listing}\n"
+                    "不要假装读过它们，也不要凭空描述其中的内容；需要里面的信息时，"
+                    "明确告诉用户你无法读取，并请对方描述或换个格式。"
+                )
         # 关掉联网就不把联网工具给模型，连 schema 都不给，避免它"先搜再说"。
         allowed_tools = None if web else [
             name for name in registry.names() if name not in WEB_TOOLS
@@ -1608,6 +2416,18 @@ class Handler(BaseHTTPRequestHandler):
             permission=permission,
             run_mode=run_mode,
             allowed_tools=allowed_tools,
+            # 意图面板：模型版串行执行，不与主循环抢模型通道。
+            intent_analyzer=(
+                LLMIntentAnalyzer(
+                    provider,
+                    timeout=state.config.intent_timeout,
+                    health=state.intent_health,
+                )
+                if state.config.intent_panel
+                else None
+            ),
+            intent_thread=state.intent_thread(session.id).get("thread", ""),
+            intent_turns=int(state.intent_thread(session.id).get("turns", 0)),
         )
 
         async def produce() -> None:
@@ -1615,6 +2435,13 @@ class Handler(BaseHTTPRequestHandler):
                 async for event in agent.run(text):
                     if event.type == "usage":
                         state.record_usage(session.id, event.data)
+                    elif event.type == "intent":
+                        data = event.data or {}
+                        reading = data.get("reading") or {}
+                        # 只在模型版落定时更新主线：规则版没有跨轮视野，
+                        # 拿它当主线会把主线降级成「这一句话的摘要」。
+                        if data.get("status") == "ready" and reading.get("thread"):
+                            state.remember_intent(session, reading)
                     await queue.put(event)
             except asyncio.CancelledError:
                 queue.put_nowait(Event("run_cancelled", {"session": session.id}))
@@ -1657,14 +2484,12 @@ def main() -> None:
         except Exception:
             pass
 
-    # 默认以代码所在的包根目录为工作区：从任意目录启动都读写同一份配置。
-    package_root = Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser(prog="zgent-web", description="Zgent 浏览器界面")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--provider", choices=["openai", "mock"], help="模型提供方")
-    parser.add_argument("--workspace", default=str(package_root),
-                        help="配置与会话所在目录，默认项目根目录")
+    parser.add_argument("--workspace", default=str(Path.cwd()),
+                        help="项目目录（Agent 直接在这里工作），默认当前目录")
     parser.add_argument("--no-open", action="store_true", help="不自动打开浏览器")
     args = parser.parse_args()
 
@@ -1673,12 +2498,12 @@ def main() -> None:
     if args.provider:
         config.provider = args.provider
 
-    server = ZgentServer((args.host, args.port), config)
+    server = ZgentServer((args.host, args.port), config, auto_add_workspace=False)
     url = f"http://{args.host}:{args.port}"
     skills = " / ".join(server.state.skills) or "无"
     print(f"Zgent Web · {url}")
     print(f"模型 {server.state.model_label} · 能力包 {skills}")
-    print(f"工作区 {server.state.agent_root}")
+    print(f"项目目录 {server.state.work_root}")
     print("Ctrl+C 停止")
 
     if not args.no_open:

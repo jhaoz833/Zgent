@@ -183,23 +183,22 @@ Web 端顶部徽标实时显示，服务端按会话累计在 `AppState.usage`�
 （跑命令）打断用户，中风险的写操作仍然要确认；`readonly` 直接禁用所有有副作用
 的工具，连问都不问。
 
-## 7.4 项目（工作区）
+## 7.4 工作区
 
-一个项目 = 一个工作区目录。运行时按项目分发状态：
+一个工作区 = 一个文件夹。运行时按工作区分发状态：
 
 ```text
-<项目目录>/.zgent/          会话、记忆、配置、Agent 沙箱
-应用级目录/projects.json     项目注册表（不随项目切换而移动）
+<工作区目录>/.zgent/          会话、记忆、配置、附件
+应用级目录/projects.json      工作区注册表（不随工作区切换而移动）
 ```
 
 `zgent/projects.py` 负责注册表（增删改存、稳定 id、缺失标记），
-`zgent/server.py` 的 `ProjectManager` 负责按项目建立独立的 `AppState`。
-所有 HTTP 路由都按 `?project=<id>` 或请求体里的 `project` 字段分发到对应项目，
+`zgent/server.py` 的 `ProjectManager` 负责按工作区建立独立的 `AppState`。
+所有 HTTP 路由都按 `?project=<id>` 或请求体里的 `project` 字段分发到对应工作区，
 审批也挂在发起它的那套状态上。
 
-**项目源码只读**：Agent 通过 `list_project` / `read_project_file` /
-`search_project` 读项目源码，但写文件与命令执行仍然只落在
-`<项目>/.zgent/workspace/`——不会污染用户的代码仓库。
+**工作区目录即工作区**：Agent 直接在工作区目录内读写文件、执行命令；
+路径守卫防止逃出工作区根，`<工作区>/.zgent/` 状态目录写保护。
 
 ## 8. 任务引擎
 
@@ -263,6 +262,6 @@ python -m compileall -q zgent tests
 - `tests/test_code_template.py`
 - `tests/test_context_budget.py`（上下文预算与压缩）
 - `tests/test_usage_and_compaction.py`（用量统计与超限重试）
-- `tests/test_modes_projects.py`（档位 / 权限 / 计划模式与多项目路由）
+- `tests/test_modes_projects.py`（档位 / 权限 / 计划模式与多工作区路由）
 - `tests/test_web_assets.py`（前端 id 引用与脚本语法）
 - `tests/test_desktop_packaging.py`（桌面自检与打包产物）

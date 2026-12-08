@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import threading
 from pathlib import Path
@@ -137,13 +138,41 @@ def test_web_server_retires_research_pages_and_serves_workbench_apis(tmp_path: P
         assert {"todo_write", "read_file", "write_file", "run_command", "web_search"} <= names
         assert next(tool for tool in tools if tool["name"] == "run_command")["requires_approval"] is True
 
-        (server.state.agent_root / "note.md").write_text("hello", encoding="utf-8")
+        (server.state.work_root / "note.md").write_text("hello", encoding="utf-8")
         with urlopen(base + "/api/files") as response:
             entries = json.loads(response.read().decode("utf-8"))["entries"]
         assert any(entry["path"] == "note.md" and entry["type"] == "file" for entry in entries)
 
         with urlopen(base + "/api/file?path=note.md") as response:
-            assert json.loads(response.read().decode("utf-8"))["content"] == "hello"
+            preview = json.loads(response.read().decode("utf-8"))
+        assert preview["content"] == "hello"
+        assert preview["kind"] == "text"
+        assert preview["language"] == "md"
+        assert preview["size"] == 5
+
+        # 图片走 data URL 预览，二进制文件返回明确提示而不是 415。
+        png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        )
+        (server.state.work_root / "pixel.png").write_bytes(png)
+        with urlopen(base + "/api/file?path=pixel.png") as response:
+            image = json.loads(response.read().decode("utf-8"))
+        assert image["kind"] == "image"
+        assert image["mime"] == "image/png"
+        assert image["data_url"].startswith("data:image/png;base64,")
+
+        (server.state.work_root / "doc.pdf").write_bytes(b"%PDF-1.4\n% test\n")
+        with urlopen(base + "/api/file?path=doc.pdf") as response:
+            pdf = json.loads(response.read().decode("utf-8"))
+        assert pdf["kind"] == "pdf"
+        assert pdf["mime"] == "application/pdf"
+        assert pdf["data_url"].startswith("data:application/pdf;base64,")
+
+        (server.state.work_root / "blob.bin").write_bytes(b"\x00\x01\x02")
+        with urlopen(base + "/api/file?path=blob.bin") as response:
+            blob = json.loads(response.read().decode("utf-8"))
+        assert blob["kind"] == "binary"
+        assert "二进制" in blob["message"]
     finally:
         server.shutdown()
         server.server_close()

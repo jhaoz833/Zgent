@@ -1,18 +1,44 @@
 /* Zgent · 启动与事件绑定 */
 
+function setWorkspaceReady(ready) {
+  state.needsWorkspace = !ready;
+  const app = document.querySelector(".app");
+  if (app) app.dataset.workspace = ready ? "ready" : "none";
+  const welcome = $("workspaceWelcome");
+  if (welcome) welcome.hidden = ready;
+  const input = $("input");
+  if (input) {
+    input.disabled = !ready;
+    input.placeholder = ready
+      ? "问任何问题…   / 命令   @ 引用文件"
+      : "请先选择一个工作文件夹";
+  }
+  const send = $("send");
+  if (send) send.disabled = !ready;
+}
+
 function applyBootstrap(data) {
+  // 切换工作区时关掉属于旧工作区的预览，避免显示错目录的文件。
+  const nextProjectId = (data.project && data.project.id) || "";
+  const previewPane = $("filePreviewPane");
+  if (previewPane && !previewPane.hidden && state.previewProject
+      && state.previewProject !== nextProjectId) {
+    closeFilePreview();
+  }
   loadModePrefs(state.project);
   applyModeDefaults(data.defaults || {});
   state.projects = (data.projects && data.projects.projects) || state.projects;
   renderProjects();
 
+  const ready = Boolean(data.project && data.project.id) && !data.needs_workspace;
+  setWorkspaceReady(ready);
+
   const chip = $("projectChip");
   if (chip) {
-    chip.textContent = (data.project && data.project.name) || "未选择项目";
-    chip.title = (data.project && data.project.path) || "";
+    chip.textContent = (data.project && data.project.name) || "未选择工作区";
+    chip.title = (data.project && data.project.path) || "请选择一个工作文件夹";
   }
 
-  rememberSession(data.session);
   setModelLabel(data.model);
   apiGet("/api/settings").then((settings) => {
     const dot = $("modelDot");
@@ -20,21 +46,6 @@ function applyBootstrap(data) {
       dot.className = `model-dot${settings.provider === "mock" || settings.provider === "offline" ? " off" : ""}`;
     }
   }).catch(() => {});
-
-  const root = data.work_root || data.agent_root || data.workspace || "";
-  state.workRoot = root;
-  const label = $("workspaceLabel");
-  if (label) {
-    label.textContent = root;
-    label.title = data.work_in_project ? `在项目里工作：${root}` : root;
-  }
-  const workChip = $("workChip");
-  if (workChip) {
-    workChip.textContent = data.work_in_project ? "项目内" : "沙箱";
-    workChip.title = data.work_in_project
-      ? `Agent 直接在项目目录里工作：${root}`
-      : `产出只写沙箱：${root}`;
-  }
 
   renderSkills(data.skills || []);
   state.catalog = Array.isArray(data.tools) ? data.tools : [];
@@ -62,11 +73,23 @@ function applyBootstrap(data) {
   if (saved && (data.skills || []).some((skill) => skill.name === saved)) setSkill(saved);
   else setSkill("");
 
-  renderMessages(data.messages);
-  setStageTitle(sessionTitleFrom(data.messages), state.busy);
+  if (ready) {
+    rememberSession(data.session);
+    renderMessages(data.messages);
+    setStageTitle(sessionTitleFrom(data.messages), state.busy);
+    loadHistory();
+  } else {
+    state.session = "";
+    state.history = [];
+    state.sessionGroups = [];
+    renderHistory();
+    clearThread();
+    setStageTitle("新会话", false);
+  }
   resetRunPanels();
   resetTrail();
-  loadHistory();
+  // 切换工作区后文件树必须跟着换，否则会显示上一个工作区的目录。
+  if (state.benchOpen && state.tab === "files") loadFiles();
 }
 
 async function boot() {
@@ -85,7 +108,7 @@ async function boot() {
     if (remembered) params.session = remembered;
     const response = await fetch(apiUrl("/api/bootstrap", params, storedProject));
     const data = await response.json();
-    state.project = (data.project && data.project.id) || storedProject || "";
+    state.project = (data.project && data.project.id) || "";
     try { localStorage.setItem(PROJECT_KEY, state.project); } catch (error) { /* ignore */ }
     applyBootstrap(data);
   } catch (error) {
@@ -160,6 +183,11 @@ document.addEventListener("keydown", (event) => {
     if (modal && !modal.hidden) closeShortcuts(); else openShortcuts();
     return;
   }
+  if (ctrl && event.key === ",") {
+    event.preventDefault();
+    openSettingsModal();
+    return;
+  }
   if (event.altKey && event.key.toLowerCase() === "n") {
     event.preventDefault();
     newTask();
@@ -167,6 +195,13 @@ document.addEventListener("keydown", (event) => {
   }
 
   if (event.key === "Escape") {
+    if (userPopoverOpen()) { setUserPopover(false); return; }
+    const previewPane = $("filePreviewPane");
+    if (previewPane && !previewPane.hidden) { closeFilePreview(); return; }
+    const settingsModal = $("settingsModal");
+    if (settingsModal && !settingsModal.hidden) { closeSettingsModal(); return; }
+    const workspaceModal = $("workspaceModal");
+    if (workspaceModal && !workspaceModal.hidden) { closeWorkspaceDialog(); return; }
     if (paletteIsOpen()) { closePalette(); return; }
     const modal = $("shortcuts");
     if (modal && !modal.hidden) { closeShortcuts(); return; }
@@ -193,9 +228,67 @@ document.addEventListener("keydown", (event) => {
 });
 
 /* ------------------------------------------------------------ 左栏与入口 */
+function userPopoverOpen() {
+  const pop = $("userPopover");
+  return Boolean(pop) && !pop.hidden;
+}
+
+function setUserPopover(open) {
+  const pop = $("userPopover");
+  if (pop) pop.hidden = !open;
+  const entry = $("userEntry");
+  if (entry) entry.setAttribute("aria-expanded", String(open));
+}
+
+function settingsFrameUrl(extra) {
+  const url = new URL(settingsUrl(extra), location.origin);
+  url.searchParams.set("embed", "1");
+  return url.pathname + url.search;
+}
+
+function openSettingsModal(options = {}) {
+  setUserPopover(false);
+  if (modelMenuOpen) closeModelMenu();
+  const extra = options.preset ? { key: "preset", value: options.preset } : null;
+  const suffix = options.section === "model" ? "#model-panel" : "";
+  const frame = $("settingsFrame");
+  // 等设置页自己切到嵌入布局后再显示，避免闪一下完整页面。
+  frame.style.visibility = "hidden";
+  frame.onload = () => { frame.style.visibility = "visible"; };
+  frame.src = settingsFrameUrl(extra) + suffix;
+  $("settingsSave").disabled = true;
+  $("settingsModal").hidden = false;
+}
+
+function closeSettingsModal() {
+  $("settingsModal").hidden = true;
+}
+
 $("newTask").addEventListener("click", newTask);
-$("userEntry").addEventListener("click", () => { window.location.href = settingsUrl(); });
-$("settingsNav").addEventListener("click", () => { window.location.href = settingsUrl(); });
+$("userEntry").addEventListener("click", (event) => {
+  event.stopPropagation();
+  setUserPopover(!userPopoverOpen());
+});
+$("userSettings").addEventListener("click", () => openSettingsModal());
+$("settingsClose").addEventListener("click", closeSettingsModal);
+$("settingsSave").addEventListener("click", () => {
+  $("settingsSave").disabled = true;
+  const frame = $("settingsFrame");
+  try { frame.contentWindow.postMessage({ type: "zgent-save-settings" }, "*"); } catch (error) { /* ignore */ }
+});
+$("settingsModal").addEventListener("click", (event) => {
+  if (event.target === $("settingsModal")) closeSettingsModal();
+});
+$("userPopover").addEventListener("click", (event) => {
+  if (event.target.closest(".user-pop-item")) setUserPopover(false);
+});
+document.addEventListener("pointerdown", (event) => {
+  if (!event.target.closest("#railFoot")) setUserPopover(false);
+});
+$("mmSettings").addEventListener("click", (event) => {
+  event.preventDefault();
+  openSettingsModal({ section: "model" });
+});
 $("skillNav").addEventListener("click", (event) => {
   event.stopPropagation();
   togglePicker("skillPicker");
@@ -208,48 +301,72 @@ $("shortcutsToggle").addEventListener("click", openShortcuts);
 $("shortcutsClose").addEventListener("click", closeShortcuts);
 $("exportSession").addEventListener("click", exportSession);
 
-$("projectAdd").addEventListener("click", () => {
-  const panel = $("projectAddPanel");
-  panel.hidden = !panel.hidden;
-  if (!panel.hidden) {
-    if (state.projectAddMode === "attach") $("projectPath").focus();
-    else $("projectParent").focus();
-  }
+$("projectAdd").addEventListener("click", () => addWorkspace(false));
+$("welcomeChoose").addEventListener("click", () => addWorkspace(true));
+$("wsClose").addEventListener("click", closeWorkspaceDialog);
+$("wsCancel").addEventListener("click", closeWorkspaceDialog);
+$("wsGo").addEventListener("click", () => loadWorkspaceDir($("wsPath").value));
+$("wsPath").addEventListener("keydown", (event) => {
+  if (event.key !== "Enter") return;
+  event.preventDefault();
+  loadWorkspaceDir($("wsPath").value);
 });
-$("projectAddCancel").addEventListener("click", () => { $("projectAddPanel").hidden = true; });
-$("projectAddOk").addEventListener("click", addProject);
-$("projectAddMode").addEventListener("click", (event) => {
-  const button = event.target.closest("[data-add-mode]");
-  if (!button) return;
-  state.projectAddMode = button.dataset.addMode;
-  document.querySelectorAll("#projectAddMode [data-add-mode]").forEach((item) => {
-    item.setAttribute("aria-pressed", String(item === button));
-  });
-  const creating = state.projectAddMode !== "attach";
-  $("projectCreateFields").hidden = !creating;
-  $("projectPath").hidden = creating;
-  (creating ? $("projectParent") : $("projectPath")).focus();
+$("wsUp").addEventListener("click", () => {
+  const target = $("wsUp").dataset.target;
+  if (target) loadWorkspaceDir(target);
 });
-$("projectPath").addEventListener("keydown", (event) => {
-  if (event.key === "Enter") { event.preventDefault(); addProject(); }
+$("wsQuick").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-ws-root]");
+  if (button) loadWorkspaceDir(button.dataset.wsRoot);
 });
-$("projectParent").addEventListener("keydown", (event) => {
-  if (event.key === "Enter") { event.preventDefault(); addProject(); }
+$("wsList").addEventListener("click", (event) => {
+  const row = event.target.closest("[data-ws-dir]");
+  if (row) loadWorkspaceDir(row.dataset.wsDir);
 });
-$("projectName").addEventListener("keydown", (event) => {
-  if (event.key === "Enter") { event.preventDefault(); addProject(); }
+$("wsConfirm").addEventListener("click", confirmWorkspace);
+$("wsNative").addEventListener("click", nativeWorkspacePick);
+$("workspaceModal").addEventListener("click", (event) => {
+  if (event.target === $("workspaceModal")) closeWorkspaceDialog();
 });
 $("projectList").addEventListener("click", (event) => {
+  // 会话项嵌套在工作区分组里，优先处理。
+  const sessionItem = event.target.closest(".history-item");
+  if (sessionItem) {
+    const operation = event.target.closest("[data-act]");
+    if (operation) {
+      event.stopPropagation();
+      if (operation.dataset.act === "rename") {
+        startRename(sessionItem, sessionItem.dataset.id, sessionItem.dataset.project);
+      } else {
+        deleteSession(sessionItem.dataset.id, sessionItem.dataset.project);
+      }
+      return;
+    }
+    if (event.target.closest(".history-rename")) return;
+    openSession(sessionItem.dataset.id, sessionItem.dataset.project);
+    return;
+  }
+  const more = event.target.closest('[data-act="more-sessions"]');
+  if (more) {
+    expandedSessionGroups.add(more.dataset.id);
+    renderProjects();
+    return;
+  }
   if (event.target.closest(".project-rename")) return;
   const row = event.target.closest(".project");
   if (!row) return;
   const id = row.dataset.id;
   const act = event.target.closest("[data-act]")?.dataset.act;
+  if (act === "toggle-group") { event.stopPropagation(); toggleGroupCollapse(id); return; }
+  if (act === "new-session") { event.stopPropagation(); newSessionInWorkspace(id); return; }
   if (act === "rename") { event.stopPropagation(); startProjectRename(row, id); return; }
   if (act === "relocate") { event.stopPropagation(); relocateProject(id); return; }
   if (act === "purge") { event.stopPropagation(); purgeProject(id); return; }
   if (act === "remove") { event.stopPropagation(); removeProject(id); return; }
-  activateProject(id);
+  // 动作按钮区域（含空隙）不触发整行折叠。
+  if (event.target.closest(".project-actions")) return;
+  // 整行点击 = 收起 / 展开会话列表；切换工作区请点会话项或底部工作区菜单。
+  toggleGroupCollapse(id);
 });
 
 $("historyRefresh").addEventListener("click", loadHistory);
@@ -259,19 +376,6 @@ $("historyToggle").addEventListener("click", () => {
   setRailMode(app.dataset.rail === "drawer" ? "expanded" : "drawer");
 });
 $("historyBackdrop").addEventListener("click", () => setRailMode("expanded"));
-$("historyList").addEventListener("click", (event) => {
-  const item = event.target.closest(".history-item");
-  if (!item) return;
-  const operation = event.target.closest("[data-act]");
-  if (operation) {
-    event.stopPropagation();
-    if (operation.dataset.act === "rename") startRename(item, item.dataset.id);
-    else deleteSession(item.dataset.id);
-    return;
-  }
-  if (event.target.closest(".history-rename")) return;
-  openSession(item.dataset.id);
-});
 
 window.addEventListener("resize", () => {
   const app = document.querySelector(".app");
@@ -279,13 +383,21 @@ window.addEventListener("resize", () => {
 });
 
 /* ------------------------------------------------------------ 输入区标准件 */
+$("workspaceTrigger").addEventListener("click", (event) => {
+  event.stopPropagation();
+  togglePicker("workspacePicker");
+});
+$("workspaceMenu").addEventListener("click", (event) => {
+  const add = event.target.closest("[data-ws-add]");
+  if (add) { closePickers(); addWorkspace(false); return; }
+  const item = event.target.closest("[data-ws]");
+  if (!item) return;
+  closePickers();
+  activateProject(item.dataset.ws);
+});
 $("skillTrigger").addEventListener("click", (event) => {
   event.stopPropagation();
   togglePicker("skillPicker");
-});
-$("effortTrigger").addEventListener("click", (event) => {
-  event.stopPropagation();
-  togglePicker("effortPicker");
 });
 $("permissionTrigger").addEventListener("click", (event) => {
   event.stopPropagation();
@@ -295,7 +407,11 @@ $("runMode").addEventListener("click", (event) => {
   const button = event.target.closest("[data-mode]");
   if (button) setRunMode(button.dataset.mode);
 });
-$("webToggle").addEventListener("click", () => setWeb(!state.web));
+// 推理档位现在是模型菜单里的一行分段开关，不再占输入区一个下拉。
+$("mmEffort").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-effort]");
+  if (button) setEffort(button.dataset.effort);
+});
 document.addEventListener("pointerdown", (event) => {
   if (!event.target.closest(".picker")) closePickers();
 });
@@ -309,6 +425,44 @@ $("acceptToggle").addEventListener("click", () => {
 });
 $("acceptInput").addEventListener("input", syncAcceptCount);
 $("verifyToggle").addEventListener("change", syncAcceptCount);
+
+/* 左下角上下文徽标：点开就地改预算 */
+$("ctxMeter").addEventListener("click", (event) => {
+  event.stopPropagation();
+  toggleCtxPop();
+});
+$("ctxPresets").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-ctx]");
+  if (!button) return;
+  const input = $("ctxInput");
+  if (input) input.value = button.dataset.ctx;
+  document.querySelectorAll("#ctxPresets button").forEach((item) => {
+    item.setAttribute("aria-pressed", String(item === button));
+  });
+});
+$("ctxInput").addEventListener("input", () => {
+  const value = Number($("ctxInput").value);
+  document.querySelectorAll("#ctxPresets button").forEach((item) => {
+    item.setAttribute("aria-pressed", String(Number(item.dataset.ctx) === value));
+  });
+});
+$("ctxPopSave").addEventListener("click", saveCtxBudget);
+// 澄清选项：填进输入框而不是直接发送——让用户还能补一句自己的话。
+$("intentOptions").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-intent-option]");
+  if (!button) return;
+  const input = $("input");
+  if (!input) return;
+  input.value = button.dataset.intentOption;
+  input.focus();
+  resizeInput();
+});
+document.addEventListener("pointerdown", (event) => {
+  const pop = $("ctxPop");
+  if (!pop || pop.hidden) return;
+  if (pop.contains(event.target) || event.target.closest("#ctxMeter")) return;
+  toggleCtxPop(false);
+});
 
 /* ------------------------------------------------------------------ 附件 */
 $("attachBtn").addEventListener("click", () => $("attachInput").click());
@@ -389,11 +543,133 @@ document.querySelector(".bench-tabs").addEventListener("click", (event) => {
 });
 $("benchToggle").addEventListener("click", () => setBenchOpen(!state.benchOpen));
 $("benchClose").addEventListener("click", () => setBenchOpen(false));
+
+/* 拖动分隔条调整工作台宽度，宽度记在 localStorage */
+const BENCH_MIN_WIDTH = 300;
+
+function benchWidthLimit() {
+  return Math.max(BENCH_MIN_WIDTH, Math.min(900, Math.round(window.innerWidth * 0.62)));
+}
+
+function applyBenchWidth(width) {
+  const app = document.querySelector(".app");
+  const value = Math.round(Math.max(BENCH_MIN_WIDTH, Math.min(benchWidthLimit(), Number(width) || 0)));
+  if (app) app.style.setProperty("--bench-w", `${value}px`);
+  const pane = $("filePreviewPane");
+  if (pane && !pane.hidden && pane.style.flex) {
+    applyPreviewWidth(pane.getBoundingClientRect().width);
+  }
+  return value;
+}
+
+function resetBenchWidth() {
+  const app = document.querySelector(".app");
+  if (app) app.style.removeProperty("--bench-w");
+  try { localStorage.removeItem("zgent.benchWidth"); } catch (error) { /* ignore */ }
+}
+
+try {
+  const savedBench = Number(localStorage.getItem("zgent.benchWidth") || 0);
+  if (savedBench > 0) applyBenchWidth(savedBench);
+} catch (error) { /* ignore */ }
+
+let benchDrag = null;
+
+function finishBenchDrag() {
+  if (!benchDrag) return;
+  document.body.classList.remove("col-resizing");
+  try { localStorage.setItem("zgent.benchWidth", String(benchDrag.width)); } catch (error) { /* ignore */ }
+  benchDrag = null;
+}
+
+$("benchResizer").addEventListener("pointerdown", (event) => {
+  event.preventDefault();
+  benchDrag = { startX: event.clientX, startWidth: $("bench").getBoundingClientRect().width };
+  benchDrag.width = Math.round(benchDrag.startWidth);
+  $("benchResizer").setPointerCapture(event.pointerId);
+  document.body.classList.add("col-resizing");
+});
+$("benchResizer").addEventListener("pointermove", (event) => {
+  if (!benchDrag) return;
+  const width = benchDrag.startWidth + (benchDrag.startX - event.clientX);
+  benchDrag.width = applyBenchWidth(width);
+});
+$("benchResizer").addEventListener("pointerup", finishBenchDrag);
+$("benchResizer").addEventListener("pointercancel", finishBenchDrag);
+$("benchResizer").addEventListener("dblclick", resetBenchWidth);
+$("benchResizer").addEventListener("keydown", (event) => {
+  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+  event.preventDefault();
+  const delta = event.key === "ArrowLeft" ? 16 : -16;
+  const width = applyBenchWidth($("bench").getBoundingClientRect().width + delta);
+  try { localStorage.setItem("zgent.benchWidth", String(width)); } catch (error) { /* ignore */ }
+});
+window.addEventListener("resize", () => {
+  if (state.benchOpen) applyBenchWidth($("bench").getBoundingClientRect().width);
+});
 $("filesRefresh").addEventListener("click", loadFiles);
-$("previewClose").addEventListener("click", () => { $("filePreview").hidden = true; });
+$("filesCollapse").addEventListener("click", () => {
+  expandedDirs.clear();
+  renderFiles();
+});
+$("previewClose").addEventListener("click", closeFilePreview);
+$("previewCopy").addEventListener("click", copyPreview);
+$("previewMarkdown").addEventListener("click", () => {
+  previewMarkdownRendered = !previewMarkdownRendered;
+  if (previewData) renderPreview(previewData);
+});
+$("previewWrap").addEventListener("click", () => {
+  previewWrapEnabled = !previewWrapEnabled;
+  applyPreviewWrap();
+});
+
+/* 拖动分隔条调整预览宽度（左拖变宽，右拖变窄） */
+let previewDrag = null;
+
+function finishPreviewDrag() {
+  if (!previewDrag) return;
+  document.body.classList.remove("col-resizing");
+  try { localStorage.setItem("zgent.previewWidth", String(previewDrag.width)); } catch (error) { /* ignore */ }
+  previewDrag = null;
+}
+
+$("previewResizer").addEventListener("pointerdown", (event) => {
+  const pane = $("filePreviewPane");
+  if (!pane || pane.hidden) return;
+  event.preventDefault();
+  previewDrag = { startX: event.clientX, startWidth: pane.getBoundingClientRect().width };
+  previewDrag.width = Math.round(previewDrag.startWidth);
+  $("previewResizer").setPointerCapture(event.pointerId);
+  document.body.classList.add("col-resizing");
+});
+$("previewResizer").addEventListener("pointermove", (event) => {
+  if (!previewDrag) return;
+  const width = previewDrag.startWidth + (previewDrag.startX - event.clientX);
+  previewDrag.width = applyPreviewWidth(width);
+});
+$("previewResizer").addEventListener("pointerup", finishPreviewDrag);
+$("previewResizer").addEventListener("pointercancel", finishPreviewDrag);
+$("previewResizer").addEventListener("dblclick", resetPreviewWidth);
+$("previewResizer").addEventListener("keydown", (event) => {
+  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+  event.preventDefault();
+  const pane = $("filePreviewPane");
+  if (!pane || pane.hidden) return;
+  const delta = event.key === "ArrowLeft" ? 16 : -16;
+  const width = applyPreviewWidth(pane.getBoundingClientRect().width + delta);
+  try { localStorage.setItem("zgent.previewWidth", String(width)); } catch (error) { /* ignore */ }
+});
+window.addEventListener("resize", () => {
+  const pane = $("filePreviewPane");
+  if (pane && !pane.hidden && pane.style.flex) {
+    applyPreviewWidth(pane.getBoundingClientRect().width);
+  }
+});
 $("fileTree").addEventListener("click", (event) => {
   const button = event.target.closest(".file");
-  if (button && !button.disabled) previewFile(button.dataset.path);
+  if (!button) return;
+  if (button.dataset.type === "dir") toggleFileDir(button.dataset.path);
+  else previewFile(button.dataset.path);
 });
 
 /* ---------------------------------------------------------------- 命令面板 */
@@ -438,6 +714,9 @@ window.addEventListener("storage", (event) => {
   if (event.key === "zgent-theme") {
     applyTheme(resolveTheme(event.newValue || "system"), false);
   }
+  if (event.key === "zgent-font-size") {
+    applyChatFontSize(event.newValue);
+  }
   if (event.key === "zgent-settings-rev") {
     Promise.all([
       apiGet("/api/bootstrap"),
@@ -451,11 +730,151 @@ window.addEventListener("message", (event) => {
   if (event.data?.type === "zgent-theme") {
     applyTheme(resolveTheme(event.data.theme), false);
   }
+  if (event.data?.type === "zgent-close-settings") {
+    closeSettingsModal();
+  }
+  if (event.data?.type === "zgent-settings-dirty") {
+    $("settingsSave").disabled = !event.data.dirty;
+  }
+  if (event.data?.type === "zgent-logged-out") {
+    closeSettingsModal();
+    location.reload();
+  }
 });
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
   let choice;
   try { choice = localStorage.getItem("zgent-theme") || "system"; } catch (error) { choice = "system"; }
   if (choice === "system") applyTheme(resolveTheme("system"), true);
+});
+
+/* ---------------------------------------------------------------- 本地账户 */
+let appBooted = false;
+
+function renderAccount() {
+  const account = state.account;
+  if (!account) return;
+  const email = account.email || "";
+  if ($("userName")) $("userName").textContent = email || "本地用户";
+  if ($("userSub")) $("userSub").textContent = "本地账户";
+  if ($("userAvatar")) $("userAvatar").textContent = (email[0] || "Z").toUpperCase();
+}
+
+function setAuthError(message) {
+  const box = $("authError");
+  if (!box) return;
+  box.textContent = message || "";
+  box.hidden = !message;
+}
+
+function showAuthGate(mode) {
+  const gate = $("authGate");
+  if (!gate) return;
+  gate.hidden = false;
+  gate.dataset.mode = mode;
+  const setup = mode === "setup";
+  $("authTitle").textContent = setup ? "创建本地账户" : "登录 Zgent";
+  $("authSub").textContent = setup
+    ? "首次使用：账户只保存在这台电脑上，不会上传。"
+    : "使用本机账户继续。";
+  $("authConfirmRow").hidden = !setup;
+  $("authPassword").autocomplete = setup ? "new-password" : "current-password";
+  $("authSubmit").textContent = setup ? "创建并进入" : "登录";
+  $("authFootText").textContent = setup
+    ? "密码只保存为加盐哈希，无法找回，请妥善保管。"
+    : "账户只保存在这台电脑上，不会上传。";
+  $("authReset").hidden = setup;
+  setAuthError("");
+  $("authEmail").focus();
+}
+
+async function initAuth() {
+  try {
+    const status = await apiGet("/api/auth/status");
+    state.account = status.account || null;
+    if (status.authenticated) {
+      renderAccount();
+      return true;
+    }
+    showAuthGate(status.mode || "login");
+    return false;
+  } catch (error) {
+    // 后端不可达时照常进入 boot，让原有的「连接失败」提示显示出来。
+    return true;
+  }
+}
+
+async function submitAuth(event) {
+  event.preventDefault();
+  const setup = $("authGate").dataset.mode === "setup";
+  const email = $("authEmail").value.trim();
+  const password = $("authPassword").value;
+  if (!email) { setAuthError("请输入邮箱"); $("authEmail").focus(); return; }
+  if (password.length < 8) { setAuthError("密码至少 8 位"); $("authPassword").focus(); return; }
+  if (setup && password !== $("authConfirm").value) {
+    setAuthError("两次输入的密码不一致");
+    $("authConfirm").focus();
+    return;
+  }
+  const button = $("authSubmit");
+  button.disabled = true;
+  button.textContent = setup ? "创建中…" : "登录中…";
+  setAuthError("");
+  try {
+    const response = await fetch(setup ? "/api/auth/register" : "/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, password }),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "操作失败");
+    state.account = data.account || { email };
+    $("authGate").hidden = true;
+    $("authPassword").value = "";
+    $("authConfirm").value = "";
+    renderAccount();
+    if (!appBooted) {
+      appBooted = true;
+      await boot();
+    }
+  } catch (error) {
+    setAuthError(error.message);
+  } finally {
+    button.disabled = false;
+    button.textContent = setup ? "创建并进入" : "登录";
+  }
+}
+
+async function resetLocalAccount() {
+  if (!confirm("重置本地账户会清除登录信息（不会删除工作区和会话文件），确定继续？")) return;
+  if (!confirm("再次确认：重置后需要重新创建账户。")) return;
+  try {
+    const response = await fetch("/api/auth/reset", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ confirm: "reset" }),
+    });
+    if (!response.ok) {
+      const data = await response.json();
+      throw new Error(data.error || "重置失败");
+    }
+    location.reload();
+  } catch (error) {
+    setAuthError(error.message);
+  }
+}
+
+$("authForm").addEventListener("submit", submitAuth);
+$("authReset").addEventListener("click", resetLocalAccount);
+$("userLogout").addEventListener("click", async () => {
+  setUserPopover(false);
+  try {
+    await fetch("/api/auth/logout", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+  } catch (error) { /* 网络失败也回登录页 */ }
+  location.reload();
 });
 
 /* ------------------------------------------------------------------ 启动 */
@@ -464,6 +883,7 @@ renderQuick();
 renderAttachments();
 renderQueue();
 selectTab("plan");
+try { applyChatFontSize(localStorage.getItem("zgent-font-size") || 15); } catch (error) { applyChatFontSize(15); }
 try {
   const savedRail = localStorage.getItem("zgent.rail");
   setRailCollapsed(savedRail === "collapsed");
@@ -477,4 +897,26 @@ renderChecks();
 renderTrail();
 syncAcceptCount();
 resizeInput();
-boot();
+
+function checkUpdateNotice() {
+  setTimeout(async () => {
+    try {
+      const data = await apiGet("/api/update/status");
+      const state = (data && data.state) || {};
+      if (!data || !data.supported) return;
+      if (state.phase === "available" && state.available && state.available.version) {
+        toast(`发现新版本 ${state.available.version}，可在 设置 → 高级 更新`, "ok");
+      } else if (state.phase === "ready") {
+        toast("新版本已下载，重启并更新即可完成安装", "ok");
+      }
+    } catch (error) { /* ignore */ }
+  }, 6000);
+}
+
+(async function start() {
+  if (await initAuth()) {
+    appBooted = true;
+    await boot();
+    checkUpdateNotice();
+  }
+})();

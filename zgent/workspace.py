@@ -172,6 +172,8 @@ class Workspace:
             raise ValueError(f"文件超过读取上限（{MAX_FILE_BYTES // 1024} KB）：{path}")
 
         text = target.read_text(encoding="utf-8", errors="replace")
+        if text.startswith("\ufeff"):
+            text = text[1:]
         lines = text.splitlines()
         begin = max(1, start)
         chunk = lines[begin - 1 : begin - 1 + max(1, min(limit, 400))]

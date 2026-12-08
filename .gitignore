@@ -1,6 +1,8 @@
 __pycache__/
 *.py[cod]
 .env
+.env.*
+!.env.example
 .venv/
 .zgent/
 dist/
@@ -10,3 +12,15 @@ build/
 .tmptest/
 .screenshots/
 .workbuddy/
+.trae/
+.probe3/
+.pytest-bt/
+zgent-test/
+/distribution
+*.pem
+*.key
+id_rsa
+id_ed25519
+account.json
+search.json
+update.json

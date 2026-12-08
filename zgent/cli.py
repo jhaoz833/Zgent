@@ -162,7 +162,7 @@ async def _repl(
     skills: dict[str, Skill],
     skill: Skill | None,
     profile: ProfileStore | None = None,
-    agent_root: Path | None = None,
+    work_root: Path | None = None,
 ) -> int:
     print(_banner(config, agent, skill))
     renderer = Renderer()
@@ -194,7 +194,7 @@ async def _repl(
                 continue
             skill = skills[name]
             agent.skill_name = skill.name
-            agent.system_prompt = build_system_prompt(skill, str(agent_root))
+            agent.system_prompt = build_system_prompt(skill, str(work_root))
             if profile is not None:
                 profile.emit(
                     "evidence",
@@ -270,9 +270,7 @@ async def _main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-memory", action="store_true", help="本次不读写证据记忆")
     parser.add_argument("--no-auto-skill", action="store_true", help="关闭自动能力包选择")
     parser.add_argument("--no-profile", action="store_true", help="本次不写入用户模型")
-    parser.add_argument("--no-tools", action="store_true", help="只保留计算/时间/联网，不开放工作区文件与命令")
-    parser.add_argument("--work-in-project", action="store_true",
-                        help="允许 Agent 直接在项目目录里建文件夹、写文件、跑命令（.zgent/ 写保护），而不是只写沙箱")
+    parser.add_argument("--no-tools", action="store_true", help="只保留计算/时间/联网，不开放项目文件与命令")
     parser.add_argument("--auto-approve", action="store_true", help="跳过命令执行的交互式批准（仅用于可信环境）")
     parser.add_argument("--effort", choices=list(EFFORT_LEVELS),
                         help="推理档位：缩放执行预算（low/medium/high/xhigh/max）")
@@ -282,9 +280,7 @@ async def _main(argv: list[str] | None = None) -> int:
                         help="plan 只读调研出方案，act 可以写文件跑命令")
     args = parser.parse_args(argv)
 
-    config = Config.from_env(
-        Path(__file__).resolve().parent.parent, default_app_dir()
-    )
+    config = Config.from_env(Path.cwd(), default_app_dir())
     if args.provider:
         config.provider = args.provider
     if args.model:
@@ -297,8 +293,6 @@ async def _main(argv: list[str] | None = None) -> int:
         config.context_tokens = args.context_tokens
     if args.include_usage:
         config.include_usage = True
-    if args.work_in_project:
-        config.work_in_project = True
 
     skills = load_skills(config.skills_dir)
 
@@ -333,15 +327,13 @@ async def _main(argv: list[str] | None = None) -> int:
         print("--verify 需要至少一个 --accept 验收标准。")
         return 2
 
-    # 默认只在一个隔离工作区里读写与执行命令，源仓库不会被改动；
-    # --work-in-project（或项目设置里开了开关）时直接以项目根为工作区。
-    agent_root = config.state_dir / "workspace"
+    # 项目目录就是工作区：文件与命令直接落在当前目录，.zgent/ 状态目录写保护。
+    work_root = config.workspace
     todos = TodoList()
     registry = build_tools(
-        None if args.no_tools else agent_root,
+        None if args.no_tools else work_root,
         todos,
-        project_dir=config.workspace,
-        work_in_project=config.work_in_project,
+        project_dir=None if args.no_tools else work_root,
     )
     verification = None
     if args.require_section or args.min_chars:
@@ -365,7 +357,7 @@ async def _main(argv: list[str] | None = None) -> int:
         provider=provider,
         tools=registry,
         session=session,
-        system_prompt=build_system_prompt(skill, str(agent_root)),
+        system_prompt=build_system_prompt(skill, str(work_root)),
         max_steps=config.max_steps,
         skill_name=skill.name if skill else None,
         gateway=ToolGateway(
@@ -389,7 +381,7 @@ async def _main(argv: list[str] | None = None) -> int:
 
     if args.prompt:
         return await _run_once(agent, args.prompt)
-    return await _repl(agent, config, skills, skill, profile, agent_root)
+    return await _repl(agent, config, skills, skill, profile, work_root)
 
 
 def main() -> None:

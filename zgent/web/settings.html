@@ -49,25 +49,19 @@
 
   <div class="layout">
     <aside class="side-nav">
-      <div class="nav-label">配置分区</div>
+      <div class="nav-label">设置</div>
       <nav id="nav">
-        <a href="#model" data-section="model" class="active">
-          <span class="nav-icon"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="9" rx="2"></rect><path d="M5 6.5h6M5 9.5h4"></path></svg></span><span>模型服务</span>
+        <a href="#account" data-section="account" class="active">
+          <span class="nav-icon"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="5.4" r="2.6"></circle><path d="M3.4 13.2c.5-2.4 2.3-3.8 4.6-3.8s4.1 1.4 4.6 3.8"></path></svg></span><span>账户与余额</span>
         </a>
-        <a href="#project" data-section="project">
-          <span class="nav-icon"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.5h4l1.5 2h5.5v7h-11z"></path></svg></span><span>项目</span>
+        <a href="#project" data-section="general">
+          <span class="nav-icon"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.1"></circle><path d="M8 1.8v1.8M8 12.4v1.8M1.8 8h1.8M12.4 8h1.8M3.6 3.6l1.3 1.3M11.1 11.1l1.3 1.3M3.6 12.4l1.3-1.3M11.1 4.9l1.3-1.3"></path></svg></span><span>通用设置</span>
         </a>
-        <a href="#runtime" data-section="runtime">
-          <span class="nav-icon"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 5h10M3 11h10"></path><circle cx="6" cy="5" r="1.6"></circle><circle cx="10" cy="11" r="1.6"></circle></svg></span><span>运行参数</span>
+        <a href="#model-panel" data-section="model">
+          <span class="nav-icon"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.5h4l1.5 2h5.5v7h-11z"></path><path d="M5 8h6M5 10.4h4"></path></svg></span><span>模型</span>
         </a>
-        <a href="#appearance" data-section="appearance">
-          <span class="nav-icon"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"></circle><path d="M8 2.5v11"></path></svg></span><span>界面偏好</span>
-        </a>
-        <a href="#advanced" data-section="advanced">
+        <a href="#project" data-section="advanced">
           <span class="nav-icon"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 5l5-2 5 2v6l-5 2-5-2z"></path><path d="M3 5l5 2 5-2M8 7v6"></path></svg></span><span>高级</span>
-        </a>
-        <a href="#data" data-section="data">
-          <span class="nav-icon"><svg viewBox="0 0 16 16" aria-hidden="true"><ellipse cx="8" cy="4" rx="5" ry="2"></ellipse><path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4"></path><path d="M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"></path></svg></span><span>数据与日志</span>
         </a>
       </nav>
       <div class="nav-foot" id="navFoot"></div>
@@ -75,9 +69,9 @@
 
     <main class="content" id="content">
       <div class="page-head">
-        <div class="eyebrow"><span class="eyebrow-rule"></span>配置中心</div>
-        <h1>让 Zgent 用上你的模型</h1>
-        <p>选一个服务预设，填入密钥，测试通过即可保存。改动会立即生效，无需重启服务。</p>
+        <div class="eyebrow"><span class="eyebrow-rule"></span>设置</div>
+        <h1>把 Zgent 调成顺手的样子</h1>
+        <p>账户、通用偏好与模型服务都收在这里。改动会立即生效，无需重启服务。</p>
       </div>
 
       <section class="status-card" id="statusCard">
@@ -91,7 +85,242 @@
         <div class="status-side" id="statusSide"></div>
       </section>
 
-      <section class="panel" id="model">
+      <section class="panel" id="account">
+        <header class="panel-head">
+          <div>
+            <h2>账户与余额</h2>
+            <p>账户保存在本机，用来区分使用者与保存偏好；工作区数据不会上传。</p>
+          </div>
+        </header>
+        <div class="account-card">
+          <span class="account-avatar" id="accountAvatar" aria-hidden="true">Z</span>
+          <div class="account-meta">
+            <strong id="accountEmail">本地账户</strong>
+            <span id="accountSince">读取中…</span>
+          </div>
+          <span class="panel-tag ok">本地账户</span>
+        </div>
+        <div class="account-actions">
+          <button class="btn" id="changePasswordToggle" type="button">修改密码</button>
+          <button class="btn ghost danger" id="logoutButton" type="button">退出登录</button>
+        </div>
+        <form class="password-form" id="passwordForm" hidden>
+          <div class="field">
+            <label for="currentPassword">当前密码</label>
+            <input id="currentPassword" type="password" autocomplete="current-password">
+          </div>
+          <div class="field">
+            <label for="newPassword">新密码</label>
+            <input id="newPassword" type="password" autocomplete="new-password" placeholder="至少 8 位">
+          </div>
+          <div class="field">
+            <label for="confirmPassword">确认新密码</label>
+            <input id="confirmPassword" type="password" autocomplete="new-password">
+          </div>
+          <p class="help" id="passwordHint" hidden></p>
+          <div class="account-actions">
+            <button class="btn primary" id="passwordSubmit" type="button">保存新密码</button>
+            <button class="btn ghost" id="passwordCancel" type="button">取消</button>
+          </div>
+        </form>
+        <div class="kv-list">
+          <div class="kv"><span>当前工作区</span><code id="accountWorkspace">—</code></div>
+          <div class="kv"><span>应用版本</span><code id="accountVersion">—</code></div>
+          <div class="kv"><span>数据目录</span><code id="accountDataDir">—</code></div>
+        </div>
+        <p class="help">账户保存在本机 <code>account.json</code>；云端同步与余额会在接入云服务后开放。</p>
+      </section>
+
+      <section class="panel" id="project">
+        <header class="panel-head">
+          <div>
+            <h2>工作区</h2>
+            <p>显示名称与默认运行模式，按工作区保存。</p>
+          </div>
+        </header>
+        <div class="form-grid">
+          <div class="field">
+            <label for="projectName">显示名称（可选）</label>
+            <input id="projectName" type="text" spellcheck="false" placeholder="默认使用文件夹名">
+          </div>
+          <div class="field wide">
+            <label>工作区文件夹</label>
+            <input id="projectPath" type="text" readonly>
+            <p class="help">目录不可在设置页直接修改；用左栏工作区的「重新定位」。</p>
+          </div>
+          <div class="field">
+            <label for="defaultEffort">默认推理档位</label>
+            <select id="defaultEffort"></select>
+          </div>
+          <div class="field">
+            <label for="defaultRunMode">默认运行模式</label>
+            <select id="defaultRunMode"></select>
+          </div>
+          <div class="field wide">
+            <label class="check-line" for="defaultWeb">
+              <input id="defaultWeb" type="checkbox">
+              <span>默认开启联网搜索与网页抓取</span>
+            </label>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel" id="general">
+        <header class="panel-head">
+          <div>
+            <h2>通用设置</h2>
+            <p>新会话的默认行为与界面偏好，只影响这台电脑上的 Zgent。</p>
+          </div>
+        </header>
+        <div class="pref-row">
+          <div class="pref-text">
+            <strong>权限</strong>
+            <span>选择新会话的默认权限模式。</span>
+          </div>
+          <select id="defaultPermission" class="pref-select" aria-label="默认权限模式"></select>
+        </div>
+        <div class="pref-row">
+          <div class="pref-text">
+            <strong>语言</strong>
+            <span>界面语言，更多语言会在后续版本加入。</span>
+          </div>
+          <select id="language" class="pref-select" aria-label="界面语言">
+            <option value="zh-CN">中文</option>
+          </select>
+        </div>
+        <div class="pref-row">
+          <div class="pref-text">
+            <strong>外观</strong>
+            <span>切换整套界面的明暗。</span>
+          </div>
+          <div class="seg" id="themeChoice" role="group" aria-label="主题选择">
+            <button type="button" data-theme-choice="light">浅色</button>
+            <button type="button" data-theme-choice="dark">深色</button>
+            <button type="button" data-theme-choice="system">跟随系统</button>
+          </div>
+        </div>
+        <div class="pref-row">
+          <div class="pref-text">
+            <strong>字号大小</strong>
+            <span>仅影响对话内容的字号。</span>
+          </div>
+          <div class="font-size-control">
+            <input id="fontSize" type="number" min="12" max="24" step="1" value="15" aria-label="对话字号">
+            <span>px</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel" id="advanced">
+        <header class="panel-head">
+          <div>
+            <h2>高级</h2>
+            <p>配置来源、导出与恢复。</p>
+          </div>
+        </header>
+        <div class="kv-list">
+          <div class="kv"><span>当前生效来源</span><code id="sourceValue">—</code></div>
+          <div class="kv"><span>配置文件</span><code id="pathValue">—</code></div>
+          <div class="kv"><span>工作区</span><code id="workspaceValue">—</code></div>
+        </div>
+        <div class="pref-row">
+          <div class="pref-text">
+            <strong>工作台面板</strong>
+            <span>对话页右侧的计划 / 工具 / 文件 / 验收面板是否默认展开。</span>
+          </div>
+          <div class="seg" id="benchChoice" role="group" aria-label="工作台面板">
+            <button type="button" data-bench-choice="open">展开</button>
+            <button type="button" data-bench-choice="closed">收起</button>
+          </div>
+        </div>
+        <div class="advanced-actions">
+          <button class="btn" id="exportButton" type="button">导出配置 JSON</button>
+          <button class="btn ghost" id="restoreButton" type="button" disabled>恢复上一版配置</button>
+          <button class="btn ghost danger" id="resetButton" type="button">清除设置，回退到 .env</button>
+        </div>
+        <div class="update-block">
+          <div class="update-head">
+            <div>
+              <strong>联网搜索</strong>
+              <span>中文优先百度、英文优先 Bing；留空按默认顺序。</span>
+            </div>
+            <span class="panel-tag" id="searchStatus">默认</span>
+          </div>
+          <div class="field">
+            <label for="searchProviders">搜索源顺序</label>
+            <select id="searchProviders" class="pref-select">
+              <option value="">自动（中文百度 / 英文 Bing）</option>
+              <option value="baidu,bing,duckduckgo">百度优先</option>
+              <option value="bing,baidu,duckduckgo">Bing 优先</option>
+              <option value="baidu">仅百度</option>
+              <option value="bing">仅 Bing</option>
+              <option value="duckduckgo">仅 DuckDuckGo</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="searchProxy">代理地址（可选）</label>
+            <input id="searchProxy" type="text" spellcheck="false" placeholder="留空自动使用系统代理，例如 http://127.0.0.1:7890">
+          </div>
+          <div class="field">
+            <label for="searchTestQuery">测试关键词</label>
+            <input id="searchTestQuery" type="text" spellcheck="false" placeholder="人工智能 市场规模">
+          </div>
+          <div class="update-actions">
+            <button class="btn" id="searchSave" type="button">保存搜索设置</button>
+            <button class="btn ghost" id="searchTest" type="button">测试搜索</button>
+          </div>
+          <p class="help" id="searchHint">—</p>
+          <div class="search-results" id="searchResults" hidden></div>
+        </div>
+        <div class="update-block">
+          <div class="update-head">
+            <div>
+              <strong>软件更新</strong>
+              <span>从更新源检查新版本，下载后重启完成安装。</span>
+            </div>
+            <span class="panel-tag" id="updateVersion">—</span>
+          </div>
+          <div class="field">
+            <label for="updateUrl">更新源清单（latest.json）</label>
+            <input id="updateUrl" type="text" spellcheck="false" placeholder="https://github.com/账号/仓库/releases/latest/download/latest.json">
+          </div>
+          <div class="pref-row">
+            <div class="pref-text">
+              <strong>更新渠道</strong>
+              <span>稳定版只接收正式版，测试版也接收预发布。</span>
+            </div>
+            <div class="seg" id="updateChannel" role="group" aria-label="更新渠道">
+              <button type="button" data-update-channel="stable">稳定版</button>
+              <button type="button" data-update-channel="beta">测试版</button>
+            </div>
+          </div>
+          <div class="update-actions">
+            <button class="btn" id="updateCheck" type="button">检查更新</button>
+            <button class="btn primary" id="updateDownload" type="button" hidden>下载更新</button>
+            <button class="btn primary" id="updateApply" type="button" hidden>重启并更新</button>
+          </div>
+          <div class="update-progress" id="updateProgress" hidden><span id="updateProgressBar"></span></div>
+          <p class="help" id="updateHint">—</p>
+        </div>
+        <div class="note-box">
+          <strong>配置优先级</strong>
+          <p>页面保存的 <code>.zgent/settings.json</code> 优先于 <code>.env</code>；命令行参数（如 <code>--model</code>）在单次启动时最高。恢复默认只是删除 settings.json，不会动你的 .env 文件。</p>
+        </div>
+      </section>
+
+      <section class="panel" id="data">
+        <header class="panel-head">
+          <div>
+            <h2>数据与日志</h2>
+            <p>工作区运行时数据的占用情况；清理只动 <code>.zgent/</code> 下的会话、记忆与任务。</p>
+          </div>
+        </header>
+        <div class="provider-list" id="dataStats"></div>
+        <p class="help" id="dataDirHint">数据目录读取中…</p>
+        <p class="help">浏览器无法直接打开资源管理器时，请手动打开上面的路径查看日志。清理不会删除 settings.json，也不会动工作区里的文件。</p>
+      </section>
+
+      <section class="panel" id="model-panel">
         <header class="panel-head">
           <div>
             <h2>模型服务</h2>
@@ -151,53 +380,15 @@
           <div class="provider-actions">
             <button class="btn" id="saveAsProvider" type="button">保存当前配置为服务</button>
           </div>
-          <p class="help">服务保存在应用级目录，所有项目共享。选择服务并保存设置后，项目即用该服务的地址与密钥；项目自己的模型名仍然优先。</p>
-        </div>
-      </section>
-
-      <section class="panel" id="project">
-        <header class="panel-head">
-          <div>
-            <h2>项目</h2>
-            <p>项目名与默认运行模式，按项目保存。</p>
-          </div>
-        </header>
-        <div class="form-grid">
-          <div class="field">
-            <label for="projectName">项目名称</label>
-            <input id="projectName" type="text" spellcheck="false">
-          </div>
-          <div class="field wide">
-            <label>项目目录</label>
-            <input id="projectPath" type="text" readonly>
-            <p class="help">目录不可在设置页直接修改；用左栏项目的「重新定位」。</p>
-          </div>
-          <div class="field">
-            <label for="defaultEffort">默认推理档位</label>
-            <select id="defaultEffort"></select>
-          </div>
-          <div class="field">
-            <label for="defaultPermission">默认权限模式</label>
-            <select id="defaultPermission"></select>
-          </div>
-          <div class="field">
-            <label for="defaultRunMode">默认运行模式</label>
-            <select id="defaultRunMode"></select>
-          </div>
-          <div class="field wide">
-            <label class="check-line" for="defaultWeb">
-              <input id="defaultWeb" type="checkbox">
-              <span>默认开启联网搜索与网页抓取</span>
-            </label>
-          </div>
+          <p class="help">服务保存在应用级目录，所有工作区共享。选择服务并保存设置后，工作区即用该服务的地址与密钥；工作区自己的模型名仍然优先。</p>
         </div>
       </section>
 
       <section class="panel" id="runtime">
         <header class="panel-head">
           <div>
-            <h2>运行参数</h2>
-            <p>控制模型的采样与单轮执行上限。</p>
+            <h2>模型参数</h2>
+            <p>控制当前模型的采样与单轮执行上限，按工作区保存。</p>
           </div>
         </header>
         <div class="form-grid">
@@ -241,87 +432,25 @@
             <p class="help">关闭时（推荐）推理档位只影响 Zgent 侧的执行预算，在任何服务上都有效；打开后额外发送 <code>reasoning_effort</code>，不认这个参数的服务会直接返回 400。</p>
           </div>
           <div class="field wide">
-            <label class="check-line" for="workInProject">
-              <input id="workInProject" type="checkbox">
-              <span>允许 Agent 直接在项目目录里工作</span>
+            <label class="check-line" for="intentPanel">
+              <input id="intentPanel" type="checkbox">
+              <span>启用意图面板的模型版分析</span>
             </label>
-            <p class="help">开启后，建文件夹、写文件、跑命令直接发生在项目目录里（仍受权限模式约束，<code>.zgent/</code> 状态目录写保护，路径守卫防止逃出项目）；关闭时产出只写 <code>.zgent/workspace</code> 沙箱，不污染仓库。此开关按项目保存。</p>
+            <p class="help">开启后每轮进入主循环前先串行调用一次模型判断意图，面板显示模型读数。关闭则只显示零延迟的规则版读数——规则版靠关键词判断，能分清「修复 / 学习 / 了解 / 解释」这类任务类型，但读不懂具体表述。本地单实例模型建议保持开启，云端模型开销可忽略。</p>
+          </div>
+          <div class="field wide">
+            <label for="intentTimeout">意图分析超时（秒）</label>
+            <input id="intentTimeout" type="number" min="1" max="120" step="1" value="15">
+            <p class="help">模型版分析是串行执行的，这个值直接决定首字之前最多会等多久。超时会退回规则版并在面板注明原因。本地大模型建议 10–20，云端 3–5 即可。</p>
+          </div>
+          <div class="field wide">
+            <label for="uploadMaxMb">附件大小上限（MB）</label>
+            <input id="uploadMaxMb" type="number" min="1" max="100" step="1" value="25">
+            <p class="help">单个附件的上限，默认 25 MB。图片、PDF、压缩包等二进制文件也能直接附上——它们会被放进工作区并可在文件面板预览，但模型读不出内容，需要信息时它会明确说读不了。</p>
           </div>
         </div>
       </section>
 
-      <section class="panel" id="appearance">
-        <header class="panel-head">
-          <div>
-            <h2>界面偏好</h2>
-            <p>只存在本机浏览器，不影响模型配置。</p>
-          </div>
-        </header>
-        <div class="pref-row">
-          <div class="pref-text">
-            <strong>主题</strong>
-            <span>切换整套界面的明暗。</span>
-          </div>
-          <div class="seg" id="themeChoice" role="group" aria-label="主题选择">
-            <button type="button" data-theme-choice="light">浅色</button>
-            <button type="button" data-theme-choice="dark">深色</button>
-            <button type="button" data-theme-choice="system">跟随系统</button>
-          </div>
-        </div>
-        <div class="pref-row">
-          <div class="pref-text">
-            <strong>工作台面板</strong>
-            <span>对话页右侧的计划 / 工具 / 文件 / 验收面板是否默认展开。</span>
-          </div>
-          <div class="seg" id="benchChoice" role="group" aria-label="工作台面板">
-            <button type="button" data-bench-choice="open">展开</button>
-            <button type="button" data-bench-choice="closed">收起</button>
-          </div>
-        </div>
-      </section>
-
-      <section class="panel" id="advanced">
-        <header class="panel-head">
-          <div>
-            <h2>高级</h2>
-            <p>配置来源、导出与恢复。</p>
-          </div>
-        </header>
-        <div class="kv-list">
-          <div class="kv"><span>当前生效来源</span><code id="sourceValue">—</code></div>
-          <div class="kv"><span>配置文件</span><code id="pathValue">—</code></div>
-          <div class="kv"><span>工作区</span><code id="workspaceValue">—</code></div>
-        </div>
-        <div class="advanced-actions">
-          <button class="btn" id="exportButton" type="button">导出配置 JSON</button>
-          <button class="btn ghost" id="restoreButton" type="button" disabled>恢复上一版配置</button>
-          <button class="btn ghost danger" id="resetButton" type="button">清除设置，回退到 .env</button>
-        </div>
-        <div class="note-box">
-          <strong>配置优先级</strong>
-          <p>页面保存的 <code>.zgent/settings.json</code> 优先于 <code>.env</code>；命令行参数（如 <code>--model</code>）在单次启动时最高。恢复默认只是删除 settings.json，不会动你的 .env 文件。</p>
-        </div>
-      </section>
-
-      <section class="panel" id="data">
-        <header class="panel-head">
-          <div>
-            <h2>数据与日志</h2>
-            <p>项目运行时数据的占用情况；清理只动 <code>.zgent/</code> 下的会话、记忆、沙箱与任务。</p>
-          </div>
-        </header>
-        <div class="provider-list" id="dataStats"></div>
-        <p class="help" id="dataDirHint">数据目录读取中…</p>
-        <p class="help">浏览器无法直接打开资源管理器时，请手动打开上面的路径查看日志。清理不会删除 settings.json，也不会动项目源码。</p>
-      </section>
-
-      <div class="save-bar">
-        <span id="dirtyHint">所有改动已保存</span>
-        <div class="save-actions">
-          <button class="btn ghost" id="discardButton" type="button">放弃改动</button>
-          <button class="btn primary" id="saveButton" type="button">保存设置</button>
-        </div>
-      </div>
     </main>
   </div>
 </div>

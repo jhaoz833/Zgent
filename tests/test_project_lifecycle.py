@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 from pathlib import Path
 from urllib.error import HTTPError
+from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 import pytest
 
 from zgent.config import Config
+from zgent.memory.session import Session
 from zgent.projects import ProjectRegistry, project_id_for
 from zgent.server import ZgentServer
+from zgent.types import Message
 
 
 def _registry(tmp_path: Path) -> ProjectRegistry:
@@ -146,9 +150,40 @@ def test_registry_purge_removes_only_zgent(tmp_path: Path):
 # --------------------------------------------------------------------- API
 
 
+def test_api_choose_directory_returns_selected_path(monkeypatch, tmp_path: Path):
+    monkeypatch.setattr("zgent.server._choose_folder_dialog", lambda title="": str(tmp_path))
+    server, base = _start(tmp_path)
+    try:
+        data = _post_json(base, "/api/dialog/directory", {})
+        assert data["path"] == str(tmp_path)
+        assert data["cancelled"] is False
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_api_choose_directory_treats_empty_as_cancel(monkeypatch, tmp_path: Path):
+    monkeypatch.setattr("zgent.server._choose_folder_dialog", lambda title="": "")
+    server, base = _start(tmp_path)
+    try:
+        data = _post_json(base, "/api/dialog/directory", {})
+        assert data["path"] == ""
+        assert data["cancelled"] is True
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def _start(tmp_path: Path) -> tuple[ZgentServer, str]:
     config = Config(workspace=tmp_path, provider="mock")
     server = ZgentServer(("127.0.0.1", 0), config)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}"
+
+
+def _start_no_auto(tmp_path: Path) -> tuple[ZgentServer, str]:
+    config = Config(workspace=tmp_path, provider="mock", app_dir=tmp_path / "app")
+    server = ZgentServer(("127.0.0.1", 0), config, auto_add_workspace=False)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server, f"http://127.0.0.1:{server.server_address[1]}"
 
@@ -378,6 +413,154 @@ def test_api_delete_with_purge_removes_only_zgent(tmp_path: Path):
         reloaded = ProjectRegistry.load(tmp_path / ".zgent")
         assert reloaded.get(new_id) is None
         assert server.projects._states.get(new_id) is None
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_fresh_server_requires_workspace_selection(tmp_path: Path):
+    """DSH 式冷启动：没有工作区时 bootstrap 返回 needs_workspace，不自动登记启动目录。"""
+    server, base = _start_no_auto(tmp_path)
+    try:
+        bootstrap = _get_json(base, "/api/bootstrap")
+        assert bootstrap["needs_workspace"] is True
+        assert bootstrap["project"] == {}
+        assert bootstrap["session"] == ""
+        assert bootstrap["messages"] == []
+        assert bootstrap["work_root"] == ""
+
+        settings = _get_json(base, "/api/settings")
+        assert settings["needs_workspace"] is True
+        assert settings["workspace"] == ""
+
+        stats = _get_json(base, "/api/data/stats")
+        assert stats["sessions"]["count"] == 0
+        assert stats["memory"]["count"] == 0
+        files = _get_json(base, "/api/files")
+        assert files["entries"] == []
+        assert files["truncated"] is False
+        assert _get_json(base, "/api/sessions")["sessions"] == []
+        assert _get_json(base, "/api/tools")["tools"] == []
+
+        workspace = tmp_path / "chosen"
+        workspace.mkdir()
+        added = _post_json(base, "/api/projects", {
+            "mode": "attach",
+            "path": str(workspace),
+        })
+        workspace_id = added["project"]["id"]
+        _post_json(base, "/api/projects/activate", {"id": workspace_id})
+
+        bootstrap = _get_json(base, "/api/bootstrap")
+        assert bootstrap["needs_workspace"] is False
+        assert bootstrap["project"]["id"] == workspace_id
+        assert Path(bootstrap["work_root"]).resolve() == workspace.resolve()
+        # 文件夹名自动成为工作区显示名，不需要用户另外输入项目名
+        assert bootstrap["project"]["name"] == "chosen"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+# ------------------------------------------- 内置目录浏览器（不依赖系统对话框）
+
+
+def test_api_list_directories(tmp_path: Path):
+    server, base = _start_no_auto(tmp_path)
+    try:
+        root = tmp_path / "browse"
+        (root / "beta").mkdir(parents=True)
+        (root / "Alpha").mkdir()
+        (root / "note.txt").write_text("x", encoding="utf-8")
+
+        data = _get_json(base, "/api/fs/dirs?path=" + quote(str(root)))
+        assert Path(data["path"]) == root.resolve()
+        assert [row["name"] for row in data["entries"]] == ["Alpha", "beta"]
+        assert data["parent"] == str(root.resolve().parent)
+        assert data["truncated"] is False
+
+        # 空 path：返回盘符/根与主目录，供选择器做快捷入口
+        roots = _get_json(base, "/api/fs/dirs")
+        assert roots["roots"]
+        assert roots["home"] == str(Path.home())
+
+        # 不存在 / 不是目录：明确区分，不再把两者混成一句“目录不存在”
+        with pytest.raises(HTTPError) as excinfo:
+            _get_json(base, "/api/fs/dirs?path=" + quote(str(tmp_path / "missing")))
+        assert excinfo.value.code == 404
+        assert json.loads(excinfo.value.read())["code"] == "not_found"
+
+        with pytest.raises(HTTPError) as excinfo:
+            _get_json(base, "/api/fs/dirs?path=" + quote(str(root / "note.txt")))
+        assert excinfo.value.code == 400
+        assert json.loads(excinfo.value.read())["code"] == "not_dir"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_api_attach_accepts_quoted_and_env_paths(tmp_path: Path, monkeypatch):
+    """用户从资源管理器复制的路径常带引号，也常写 %USERPROFILE% 这类变量。"""
+    server, base = _start_no_auto(tmp_path)
+    try:
+        workspace = tmp_path / "quoted"
+        workspace.mkdir()
+        added = _post_json(base, "/api/projects", {
+            "mode": "attach",
+            "path": f'"{workspace}"',
+        })
+        assert added["project"]["path"] == str(workspace.resolve())
+        assert added["project"]["name"] == "quoted"
+
+        env_dir = tmp_path / "from-env"
+        env_dir.mkdir()
+        monkeypatch.setenv("ZGENT_TEST_WORKSPACE", str(env_dir))
+        raw = "%ZGENT_TEST_WORKSPACE%" if os.name == "nt" else "$ZGENT_TEST_WORKSPACE"
+        added = _post_json(base, "/api/projects", {"mode": "attach", "path": raw})
+        assert added["project"]["path"] == str(env_dir.resolve())
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_registry_save_leaves_no_temp_file(tmp_path: Path):
+    parent = tmp_path / "work"
+    parent.mkdir()
+    registry = _registry(tmp_path)
+    registry.create(parent, "demo")
+    registry.save()
+    assert registry.path.is_file()
+    assert not (registry.path.parent / (registry.path.name + ".tmp")).exists()
+    assert ProjectRegistry.load(tmp_path / "app").projects
+
+
+def test_api_session_groups_by_workspace(tmp_path: Path):
+    """左栏按工作区嵌套会话：/api/sessions/all 每个工作区带自己的会话。"""
+    server, base = _start_no_auto(tmp_path)
+    try:
+        alpha = tmp_path / "alpha"
+        beta = tmp_path / "beta"
+        alpha.mkdir()
+        beta.mkdir()
+        alpha_project = _post_json(base, "/api/projects", {
+            "mode": "attach", "path": str(alpha),
+        })["project"]
+        beta_project = _post_json(base, "/api/projects", {
+            "mode": "attach", "path": str(beta),
+        })["project"]
+
+        for project, title in ((alpha_project, "Alpha 会话"), (beta_project, "Beta 会话")):
+            session = Session.new(Path(project["path"]) / ".zgent" / "sessions")
+            session.append(Message(role="user", content=title))
+
+        groups = _get_json(base, "/api/sessions/all")["groups"]
+        by_id = {row["id"]: row for row in groups}
+        assert [item["title"] for item in by_id[alpha_project["id"]]["sessions"]] == ["Alpha 会话"]
+        assert [item["title"] for item in by_id[beta_project["id"]]["sessions"]] == ["Beta 会话"]
+        # 每个分组都带路径、缺失标记与活动标记，前端可直接渲染
+        assert by_id[beta_project["id"]]["path"] == str(beta.resolve())
+        assert by_id[beta_project["id"]]["missing"] is False
+        assert sum(1 for row in groups if row["active"]) == 1
     finally:
         server.shutdown()
         server.server_close()

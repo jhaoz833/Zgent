@@ -12,8 +12,8 @@ import httpx
 from ..workspace import Workspace
 from .base import ToolRegistry
 from .fs import register_fs_tools
-from .project import register_project_tools
-from .search import register_search
+from .net import assert_public_url, build_client, resolve_baidu_link
+from .search import current_proxy, register_search
 from .shell import register_shell_tools
 from .todo import TodoList, register_todo_tools
 
@@ -55,16 +55,12 @@ def build_tools(
     workspace: Path | None = None,
     todos: TodoList | None = None,
     project_dir: Path | None = None,
-    work_in_project: bool = False,
 ) -> ToolRegistry:
-    """通用任务工具集：计算、时间、联网检索、网页抓取、工作区文件、命令执行、任务清单。
+    """通用任务工具集：计算、时间、联网检索、网页抓取、项目文件、命令执行、任务清单。
 
-    workspace 为 None 时不注册文件与命令工具，CLI 单测与离线场景保持最小工具面。
-    project_dir 给出时额外注册三个只读项目工具——项目源码可读，产出物仍写沙箱。
-
-    work_in_project=True 且 project_dir 有效时切换为「在项目里工作」：
-    文件与命令工具直接落在项目根（.zgent/ 状态目录写保护），不再注册只读
-    项目工具；项目目录无效则退回沙箱模式。
+    project_dir 有效时，文件与命令工具直接落在项目根，``.zgent/`` 状态目录写保护；
+    否则退回 workspace 作为普通工作目录（CLI 单测与离线场景），两者都为 None 时
+    不注册文件与命令工具。
     """
 
     registry = ToolRegistry()
@@ -82,15 +78,33 @@ def build_tools(
     async def fetch(url: str, max_chars: int = 6000) -> str:
         if not url.startswith(("http://", "https://")):
             return "错误：url 必须以 http:// 或 https:// 开头"
-        async with httpx.AsyncClient(follow_redirects=True, timeout=20.0) as client:
-            response = await client.get(url, headers={"User-Agent": f"Zgent/{__version__}"})
-            response.raise_for_status()
+        try:
+            assert_public_url(url)
+        except PermissionError as exc:
+            raise RuntimeError(str(exc)) from exc
+        try:
+            async with build_client(
+                total=20.0,
+                connect=5.0,
+                read=15.0,
+                proxy=current_proxy(),
+            ) as client:
+                url = await resolve_baidu_link(client, url)
+                assert_public_url(url)
+                response = await client.get(url)
+                response.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            raise RuntimeError(
+                f"网页返回 HTTP {exc.response.status_code}，可能被反爬或需要登录"
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"无法访问网页：{type(exc).__name__}") from exc
         return _html_to_text(response.text)[:max_chars]
 
     register_search(registry)
     register_todo_tools(registry, todos or TodoList())
 
-    if work_in_project and project_dir is not None:
+    if project_dir is not None:
         project_root = Path(project_dir).resolve()
         if project_root.is_dir():
             register_fs_tools(
@@ -98,9 +112,6 @@ def build_tools(
             )
             register_shell_tools(registry, project_root)
             return registry
-
-    if project_dir is not None:
-        register_project_tools(registry, Path(project_dir))
 
     if workspace is not None:
         root = Path(workspace)
