@@ -43,13 +43,20 @@ git push origin master --tags
 
 | Job | 产出 |
 | --- | --- |
-| `desktop-windows` | `Zgent-<版本>-win-x64.zip`（PyInstaller 打包 + **自检通过**才产出） |
+| `desktop-windows` | `Zgent-<版本>-win-x64.zip` + `latest.json`（PyInstaller 打包 + **自检通过**才产出） |
 | `sdist-wheel` | `zgent-<版本>-tar.gz` 与 `zgent-<版本>-py3-none-any.whl` |
 | `publish` | 把上面所有文件挂到 GitHub Release，并自动生成 Release Notes |
 
+构建会自动生成两个更新文件：
+
+- `dist/latest.json`：更新清单（版本、下载地址、SHA256），随 Release 一起上传；
+- `dist/Zgent/update.default.json`：默认更新源，已打进 zip。用户第一次启动就会从
+  `https://github.com/jhaoz833/Zgent/releases/latest/download/latest.json` 检查更新。
+
 流水线会**先按标签同步版本号**再构建，所以打标签前忘了改 `__init__.py` 也不会出错。
 
-发布完去 <https://github.com/jhaoz833/Zgent/releases> 确认产物能下载即可。
+发布完去 <https://github.com/jhaoz833/Zgent/releases> 确认 zip、`latest.json` 都能下载即可。
+`latest.json` 必须和 zip 放在同一个 Release 里，否则客户端检查更新会失败。
 
 ## 本地先验一遍
 

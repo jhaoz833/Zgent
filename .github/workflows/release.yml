@@ -28,6 +28,8 @@ jobs:
 
       - name: 同步版本号
         shell: pwsh
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           $tag = if ($env:GITHUB_REF_NAME -like 'v*') { $env:GITHUB_REF_NAME } else { $env:INPUT_TAG }
           $version = $tag.TrimStart('v')
@@ -45,6 +47,8 @@ jobs:
           python -m pip install -e ".[build]"
 
       - name: 打包 + 自检 + 产出分发包
+        env:
+          ZGENT_GITHUB_REPO: ${{ github.repository }}
         run: python build_windows.py --clean
 
       - name: 收集产物
@@ -52,6 +56,14 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path release | Out-Null
           Copy-Item dist/Zgent-*-win-x64.zip release/
+          Copy-Item dist/latest.json release/
+          if (-not (Test-Path "dist/Zgent/update.default.json")) {
+            throw "缺少默认更新源 update.default.json"
+          }
+          $manifest = Get-Content dist/latest.json -Raw | ConvertFrom-Json
+          if (-not $manifest.url -or -not $manifest.sha256) {
+            throw "latest.json 缺少 url 或 sha256"
+          }
           Get-ChildItem release | Format-Table Name, Length
 
       - uses: actions/upload-artifact@v4
@@ -128,6 +140,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
+          TAG="v${TAG#v}"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" artifacts/* --clobber
             echo "Release $TAG 已存在，产物已覆盖上传"
