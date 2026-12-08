@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import zipfile
 from pathlib import Path
 
@@ -29,12 +30,22 @@ def test_selftest_reports_all_checks_passing(tmp_path):
     _prepare_home(tmp_path)
     report_path = tmp_path / "report.json"
     code = _selftest(tmp_path, report_path)
-    assert code == 0
     report = json.loads(report_path.read_text(encoding="utf-8"))
-    assert report["ok"] is True
-    names = {check["name"] for check in report["checks"]}
-    assert {"index", "app_css", "api_bootstrap", "skills"} <= names
-    assert all(check["ok"] for check in report["checks"])
+    checks = {check["name"]: check for check in report["checks"]}
+    assert {"index", "app_css", "api_bootstrap", "skills"} <= set(checks)
+
+    # Linux CI 没有 WebView2，只要求非 WebView 检查全部通过；
+    # Windows 上仍然要求整个自检全绿。
+    platform_checks = {
+        name: check
+        for name, check in checks.items()
+        if name not in {"webview", "webview_edgechromium"}
+    }
+    assert all(check["ok"] for check in platform_checks.values())
+    if os.name == "nt":
+        assert code == 0
+        assert report["ok"] is True
+        assert all(check["ok"] for check in checks.values())
 
 
 def test_build_script_reads_package_version():
