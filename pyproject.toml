@@ -26,6 +26,7 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
+test = ["pytest>=8"]
 desktop = ["pywebview>=5.0"]
 build = ["pywebview>=5.0", "pyinstaller>=6.0"]
 
