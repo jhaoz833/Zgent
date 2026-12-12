@@ -5,6 +5,8 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
 
+[官网](https://jhaoz833.github.io/Zgent/) · [English](https://jhaoz833.github.io/Zgent/zgent-intro.en.html) · [下载最新版](https://github.com/jhaoz833/Zgent/releases/latest) · [更新日志](CHANGELOG.md)
+
 Zgent 是一个面向通用任务的轻量 Agent Harness。它不只依赖模型自身能力，而是把任务契约、工具调用、独立验收、有界修复、证据记忆和技能复用放进运行时，用来提升小模型在真实任务中的可靠性。
 
 > 仓库地址：`https://github.com/jhaoz833/Zgent`。如果 fork 到其他账号，记得同步这些链接。
