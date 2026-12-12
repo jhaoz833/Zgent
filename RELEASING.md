@@ -45,7 +45,7 @@ git push origin master --tags
 | --- | --- |
 | `desktop-windows` | `Zgent-<版本>-win-x64.zip` + `latest.json`（PyInstaller 打包 + **自检通过**才产出） |
 | `sign-manifest` | `latest.json.sig`（Ed25519 签名，用环境 `release-signing` 里的私钥） |
-| `sdist-wheel` | `zgent-<版本>-tar.gz` 与 `zgent-<版本>-py3-none-any.whl` |
+| `sdist-wheel` | `zgent_harness-<版本>-tar.gz` 与 `zgent_harness-<版本>-py3-none-any.whl` |
 | `publish` | 把上面所有文件挂到 GitHub Release，并自动生成 Release Notes |
 | `verify-release` | 回下载 Release 上的 `latest.json` / `.sig`，用客户端同款逻辑验签 |
 
@@ -131,14 +131,19 @@ Inno Setup 或 NSIS 做真正的安装包；当前的 zip + 快捷方式脚本�
 
 ## 发到 PyPI
 
+发行名是 **`zgent-harness`**：`zgent` 在 PyPI 上已被无关的 “Zen Agent SDK 0.1.0”
+占用，不能再用。import 名和命令名都保持 `zgent` / `zgent-desktop` / `zgent-web`
+不变，换的只是 `pyproject.toml` 里的 `[project] name`。
+
 ```bash
 python -m pip install build twine
 python -m build
 python -m twine upload dist/*
 ```
 
-需要先在 <https://pypi.org/manage/account/token/> 建 API Token。PyPI 上的包名
-`zgent` 可能已被占用，被占用的话把 `pyproject.toml` 里的 `name` 改成别的。
+需要先在 <https://pypi.org/manage/account/token/> 建 API Token；更推荐配
+[Trusted Publishing](https://docs.pypi.org/trusted-publishers/)，以后流水线里免 token 发布。
+注意：在真正上传成功之前，README 里不要写 `pip install zgent-harness`（会 404）。
 
 ## 之后加 macOS / Linux 桌面版
 

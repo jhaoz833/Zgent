@@ -23,19 +23,15 @@ Zgent 是一个面向通用任务的轻量 Agent Harness。它不只依赖模型
 
 **其它平台 / 喜欢命令行**
 
-```bash
-pip install zgent          # 命令行 + Web 界面
-zgent-desktop              # 桌面窗口（需要 pip install "zgent[desktop]"）
-zgent-web                  # 只开 Web 界面，浏览器访问 http://127.0.0.1:8765
-```
-
-**从源码跑**
+> 暂未发布到 PyPI：`zgent` 这个名字在 PyPI 上已被无关项目占用，后续会以
+> `zgent-harness` 发布。在那之前请从源码安装，**不要执行 `pip install zgent`**。
 
 ```bash
 git clone https://github.com/jhaoz833/Zgent.git
 cd Zgent
-pip install -e ".[desktop]"
-zgent-desktop
+pip install -e ".[desktop]"   # 只要命令行 / Web 界面时可以去掉 [desktop]
+zgent-desktop                 # 桌面窗口
+zgent-web                     # 只开 Web 界面，浏览器访问 http://127.0.0.1:8765
 ```
 
 ## 核心闭环

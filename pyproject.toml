@@ -3,7 +3,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "zgent"
+name = "zgent-harness"
 version = "0.5.0"
 description = "General-purpose agent harness: task contract, tool gateway, isolated workspace, verification"
 readme = "README.md"
