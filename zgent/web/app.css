@@ -343,6 +343,7 @@ kbd {
   border-top: 1px solid var(--line-1);
 }
 .user-entry {
+  position: relative;
   display: flex; align-items: center; gap: 9px;
   width: 100%; padding: 6px 8px;
   border: 0; border-radius: var(--r-2);
@@ -350,6 +351,24 @@ kbd {
   color: var(--ink-2);
   text-align: left;
   transition: background var(--dur) var(--ease);
+}
+/* 有新版本时头像右上角的小圆点：入口收在左下角，不标记的话用户根本不会去看设置 */
+.user-dot {
+  position: absolute; left: 32px; top: 5px;
+  width: 8px; height: 8px; border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--surface-1);
+  pointer-events: none;
+}
+.user-dot[hidden],
+.nav-badge[hidden] { display: none; }
+.nav-badge {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--surface-3);
+  color: var(--accent);
+  font-size: 10px; font-weight: 600; line-height: 1.5;
 }
 .user-entry:hover,
 .user-entry[aria-expanded="true"] { background: var(--surface-3); }

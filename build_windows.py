@@ -3,8 +3,9 @@
 用法：
 
 ```bash
-python build_windows.py            # onedir（启动快、便于排查，推荐）
-python build_windows.py --onefile  # 单文件 exe
+python build_windows.py             # onedir（启动快、便于排查，推荐）
+python build_windows.py --installer # 额外产出 Inno Setup 安装包
+python build_windows.py --onefile   # 单文件 exe
 python build_windows.py --skip-test # 跳过自检（不建议）
 ```
 
@@ -117,12 +118,14 @@ def clean_stale_archives() -> list[str]:
     removed: list[str] = []
     if not DIST.is_dir():
         return removed
-    for path in sorted(DIST.glob("Zgent*.zip")):
-        try:
-            path.unlink()
-            removed.append(path.name)
-        except OSError:
-            continue
+    patterns = ("Zgent*.zip", "Zgent*setup.exe")
+    for pattern in patterns:
+        for path in sorted(DIST.glob(pattern)):
+            try:
+                path.unlink()
+                removed.append(path.name)
+            except OSError:
+                continue
     return removed
 
 
@@ -247,12 +250,50 @@ def publish_icon(target: Path) -> Path | None:
     return destination
 
 
+def find_iscc() -> Path | None:
+    """找 Inno Setup 的编译器：先看 PATH，再看几个常见安装位置。"""
+    found = shutil.which("ISCC") or shutil.which("iscc")
+    if found:
+        return Path(found)
+    candidates = [
+        Path(os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")) / "Inno Setup 6" / "ISCC.exe",
+        Path(os.environ.get("PROGRAMFILES", r"C:\Program Files")) / "Inno Setup 6" / "ISCC.exe",
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Inno Setup 6" / "ISCC.exe",
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def build_installer(version: str) -> Path | None:
+    """用 Inno Setup 把 dist/Zgent 打成真正的安装包（可选步骤，缺 ISCC 就跳过）。"""
+    script = ROOT / "installer" / "zgent.iss"
+    if not script.is_file():
+        print(f"提示：没有找到安装脚本 {script}，跳过安装包。")
+        return None
+    iscc = find_iscc()
+    if iscc is None:
+        print("提示：没有找到 Inno Setup（ISCC.exe），跳过安装包。")
+        print("      需要的话装一次：winget install JRSoftware.InnoSetup")
+        return None
+    command = [str(iscc), f"/DAppVersion={version}", f"/O{DIST}", str(script)]
+    print("运行：", " ".join(command))
+    subprocess.run(command, check=True, cwd=str(ROOT))
+    target = DIST / f"Zgent-{version}-win-x64-setup.exe"
+    if not target.is_file():
+        print(f"安装包没有产出：{target}")
+        return None
+    return target
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="构建 Zgent Windows 桌面版")
     parser.add_argument("--onefile", action="store_true", help="打包成单个 exe")
     parser.add_argument("--skip-test", action="store_true", help="跳过打包后的自检")
     parser.add_argument("--no-zip", action="store_true", help="不产出分发 zip")
     parser.add_argument("--install", action="store_true", help="构建后创建桌面与开始菜单快捷方式")
+    parser.add_argument("--installer", action="store_true", help="额外产出 Inno Setup 安装包（需要 Inno Setup 6.6+）")
     parser.add_argument("--clean", action="store_true", help="构建前清空 PyInstaller 缓存")
     parser.add_argument("--release-url", default="", help="更新包下载地址；留空则按 ZGENT_GITHUB_REPO 生成")
     parser.add_argument("--update-source", default="", help="随包发布的默认更新源（latest.json 地址）")
@@ -333,6 +374,18 @@ def main() -> int:
         if not manifest_data.get("key_id"):
             print("提示：还没有配置更新签名密钥，发布流水线会在签名步骤失败；")
             print("      先运行 python scripts/gen_update_key.py --install-public")
+
+    if args.installer:
+        if args.onefile:
+            print("提示：安装包基于目录版产物（dist/Zgent），--onefile 不产出安装包。")
+        else:
+            try:
+                setup = build_installer(version)
+            except subprocess.CalledProcessError as exc:
+                print(f"\n安装包编译失败（ISCC 退出码 {exc.returncode}），详见上面的编译日志。")
+                return 1
+            if setup:
+                print(f"安装包：{setup}（{setup.stat().st_size / 1048576:.1f} MB）")
 
     if args.install:
         print("\n创建桌面快捷方式 ...")

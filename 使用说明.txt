@@ -161,10 +161,21 @@ Chrome / Edge 打开 http://127.0.0.1:8765 ，
   --auto-approve    跳过命令执行的终端确认
 
 
-九、桌面版与打包（可选）
+九、安装与桌面版
 ----------------------------------------
-想要一个双击即用的独立窗口（不依赖浏览器）：
+安装版（推荐）：
+  双击 Zgent-<版本>-win-x64-setup.exe，按向导走：
+    · 可以改安装目录，默认 %LOCALAPPDATA%\Programs\Zgent，不需要管理员权限
+    · 勾选「创建桌面图标」，装完可以直接启动
+    · 卸载：开始菜单「卸载 Zgent」，或 设置 → 应用 → 已安装的应用
+  卸载只删程序；账户、会话与工作区数据在 %LOCALAPPDATA%\Zgent，重装后还在。
 
+免安装（zip）：
+  解压后双击 Zgent\Zgent.exe。解压目录里还有
+    install-shortcut.bat   在桌面和开始菜单各建一个快捷方式
+    remove-shortcut.bat    移除快捷方式（不删程序文件）
+
+自己构建：
   双击 build-windows.bat
 
 会依次完成：打包 -> 跑一遍自检 -> 产出 dist/Zgent-0.3.0-win-x64.zip。
@@ -173,6 +184,7 @@ Chrome / Edge 打开 http://127.0.0.1:8765 ，
 手动调用：
   python build_windows.py            目录版（启动快，推荐）
   python build_windows.py --onefile  单文件 exe
+  python build_windows.py --installer  额外产出安装包 setup.exe（需 Inno Setup 6.6+）
 
 桌面版数据目录默认在 %LOCALAPPDATA%\Zgent（日志在 logs\zgent.log）。
 命令行参数：
@@ -207,8 +219,13 @@ Chrome / Edge 打开 http://127.0.0.1:8765 ，
 自动更新：
   · 设置 → 高级 → 软件更新，填入 GitHub Release 的 latest.json 地址
   · 发布包也可以内置默认更新源，用户无需手动填写
+  · 启动几秒后会在后台自动查一次更新（只查不下载）；有新版本时左下角账户
+    入口会亮一个小圆点，「设置」里也挂着「新版」标记
+  · 设置页可以把「启动时自动检查更新」关掉，关掉后只在手动点「检查更新」时联网
   · 检查到新版本后先下载，再点「重启并更新」完成安装；更新只替换程序，不动数据
   · 更新源必须是公开可访问的 HTTPS 地址
+  · 仓库改名或换地址后，内置默认源会自动同步到你的 update.json；
+    自己填的镜像地址（换了域名的）不会被覆盖
 
 
 十一、目录说明
@@ -220,4 +237,5 @@ skills/           内置能力包
 start-windows.bat Windows 一键启动
 start-mac-linux.sh macOS / Linux 一键启动
 build-windows.bat Windows 桌面版构建（含自检与分发包）
+installer/        安装包脚本与向导美术（Inno Setup）
 

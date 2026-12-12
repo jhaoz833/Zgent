@@ -777,6 +777,12 @@ window.addEventListener("message", (event) => {
     closeSettingsModal();
     location.reload();
   }
+  if (event.data?.type === "zgent-update-state") {
+    const phase = event.data.phase;
+    if (phase === "available") showUpdateBadge("新版");
+    else if (phase === "ready") showUpdateBadge("可安装");
+    else if (phase === "idle" || phase === "error") clearUpdateBadge();
+  }
 });
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
   let choice;
@@ -958,17 +964,76 @@ renderTrail();
 syncAcceptCount();
 resizeInput();
 
+/* 更新提醒：左下角账户入口打一个圆点，「设置」菜单项挂「新版」徽标。
+   入口本身很隐蔽，不标出来用户不会想到去设置页点「检查更新」。 */
+const UPDATE_AUTO_KEY = "zgent.update.autocheck";
+
+function showUpdateBadge(label) {
+  const dot = $("updateDot");
+  if (dot) dot.hidden = false;
+  const badge = $("updateBadge");
+  if (badge) {
+    badge.hidden = false;
+    if (label) badge.textContent = label;
+  }
+}
+
+function clearUpdateBadge() {
+  const dot = $("updateDot");
+  if (dot) dot.hidden = true;
+  const badge = $("updateBadge");
+  if (badge) badge.hidden = true;
+}
+
+function applyUpdateState(data) {
+  if (!data || !data.supported) {
+    clearUpdateBadge();
+    return;
+  }
+  const state = data.state || {};
+  if (state.phase === "available" && state.available && state.available.version) {
+    showUpdateBadge("新版");
+    toast(`发现新版本 ${state.available.version}，可在 设置 → 高级 更新`, "good");
+  } else if (state.phase === "ready") {
+    showUpdateBadge("可安装");
+    toast("新版本已下载，重启并更新即可完成安装", "good");
+  } else if (!["checking", "downloading", "applying"].includes(state.phase)) {
+    clearUpdateBadge();
+  }
+}
+
+/* 启动后静默查一次：只拉清单、不下载。关掉开关就只在手动点「检查更新」时联网。 */
+async function autoCheckUpdate() {
+  try {
+    if (localStorage.getItem(UPDATE_AUTO_KEY) === "off") return;
+    const status = await apiGet("/api/update/status");
+    if (!status || !status.supported) return;
+    if (!status.config || !status.config.manifest_url) return;
+    const phase = (status.state && status.state.phase) || "idle";
+    if (phase !== "idle" && phase !== "error") {
+      applyUpdateState(status);
+      return;
+    }
+    await apiPost("/api/update/check", {});
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      const data = await apiGet("/api/update/status");
+      if (!data || !data.state) return;
+      if (data.state.phase === "checking") continue;
+      applyUpdateState(data);
+      return;
+    }
+  } catch (error) { /* 静默检查失败不打扰用户，下次启动再说 */ }
+}
+
 function checkUpdateNotice() {
   setTimeout(async () => {
     try {
       const data = await apiGet("/api/update/status");
-      const state = (data && data.state) || {};
       if (!data || !data.supported) return;
-      if (state.phase === "available" && state.available && state.available.version) {
-        toast(`发现新版本 ${state.available.version}，可在 设置 → 高级 更新`, "good");
-      } else if (state.phase === "ready") {
-        toast("新版本已下载，重启并更新即可完成安装", "good");
-      }
+      applyUpdateState(data);
+      const phase = (data.state && data.state.phase) || "idle";
+      if (phase === "idle" || phase === "error") await autoCheckUpdate();
     } catch (error) { /* ignore */ }
   }, 6000);
 }

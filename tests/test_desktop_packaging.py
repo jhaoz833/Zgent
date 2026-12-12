@@ -143,6 +143,50 @@ def test_prepare_home_copies_bundled_update_source(tmp_path, monkeypatch):
     assert data["manifest_url"] == "https://mine.example/latest.json"
 
 
+def test_prepare_home_syncs_update_source_after_repo_rename(tmp_path, monkeypatch):
+    """仓库改名 / 转移后，老用户手里那份 update.json 要能自动跟上。"""
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "update.default.json").write_text(
+        json.dumps({"manifest_url": "https://github.com/newowner/Zgent/releases/latest/download/latest.json"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("zgent.desktop._resource_root", lambda: bundle)
+
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "update.json").write_text(
+        json.dumps({
+            "manifest_url": "https://github.com/oldowner/Zgent/releases/latest/download/latest.json",
+            "channel": "beta",
+        }),
+        encoding="utf-8",
+    )
+    _prepare_home(home)
+    data = json.loads((home / "update.json").read_text(encoding="utf-8"))
+    assert data["manifest_url"] == "https://github.com/newowner/Zgent/releases/latest/download/latest.json"
+    # 同域同步只换地址，用户选的渠道保留
+    assert data["channel"] == "beta"
+
+
+def test_prepare_home_keeps_empty_source_until_bundled_default(tmp_path, monkeypatch):
+    """更新源是空的时候直接补上默认值，不该让用户手动填。"""
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "update.default.json").write_text(
+        json.dumps({"manifest_url": "https://example.com/latest.json"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("zgent.desktop._resource_root", lambda: bundle)
+
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "update.json").write_text(json.dumps({"manifest_url": "", "channel": "stable"}), encoding="utf-8")
+    _prepare_home(home)
+    data = json.loads((home / "update.json").read_text(encoding="utf-8"))
+    assert data["manifest_url"] == "https://example.com/latest.json"
+
+
 def test_clean_stale_archives_removes_old_zips(tmp_path, monkeypatch):
     dist = tmp_path / "dist"
     dist.mkdir()

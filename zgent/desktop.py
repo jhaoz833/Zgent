@@ -17,6 +17,7 @@ import shutil
 import sys
 import threading
 import traceback
+import urllib.parse
 import urllib.request
 import webbrowser
 from datetime import datetime
@@ -84,21 +85,83 @@ def _log(home: Path, message: str) -> None:
         pass
 
 
+def _bundled_update_source() -> str:
+    """随包分发的默认更新源地址；没有就是空串。"""
+    candidates: list[Path] = []
+    if getattr(sys, "frozen", False):
+        candidates.append(Path(sys.executable).resolve().parent / "update.default.json")
+    candidates.append(_resource_root() / "update.default.json")
+    for candidate in candidates:
+        if not candidate.is_file():
+            continue
+        try:
+            data = json.loads(candidate.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if isinstance(data, dict):
+            url = str(data.get("manifest_url") or "").strip()
+            if url:
+                return url
+    return ""
+
+
+def _same_host(first: str, second: str) -> bool:
+    """判断两个地址是不是同一个发布平台（例如都是 github.com）。"""
+    try:
+        a = urllib.parse.urlsplit(first).netloc.lower()
+        b = urllib.parse.urlsplit(second).netloc.lower()
+    except ValueError:
+        return False
+    return bool(a) and a == b
+
+
+def _sync_update_source(config_path: Path, default_url: str, home: Path) -> None:
+    """把随包默认更新源同步进用户目录。
+
+    只在三种情况下写：文件不存在、地址是空的、旧地址与新默认源同域不同路径
+    （仓库改名 / 转移后老用户能自动跟上）。用户自己填的镜像（域名不同）不动。
+    """
+    if not config_path.is_file():
+        payload = {"manifest_url": default_url, "channel": "stable"}
+        try:
+            config_path.parent.mkdir(parents=True, exist_ok=True)
+            config_path.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+            )
+            _log(home, f"已写入默认更新源：{default_url}")
+        except OSError as exc:
+            _log(home, f"写默认更新源失败：{exc}")
+        return
+
+    try:
+        stored = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        stored = {}
+    if not isinstance(stored, dict):
+        stored = {}
+    current = str(stored.get("manifest_url") or "").strip()
+    if current == default_url:
+        return
+    if current and not _same_host(current, default_url):
+        return
+    stored["manifest_url"] = default_url
+    try:
+        tmp = config_path.with_name(config_path.name + ".tmp")
+        tmp.write_text(json.dumps(stored, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, config_path)
+        _log(home, f"更新源已同步为 {default_url}（原：{current or '空'}）")
+    except OSError as exc:
+        _log(home, f"同步更新源失败：{exc}")
+
+
 def _prepare_home(home: Path) -> None:
     """首次启动准备可写目录：内置能力包、默认更新源，并尽量沿用源码版的模型设置。"""
     home.mkdir(parents=True, exist_ok=True)
 
     # 发布包可以带一份默认更新源，用户第一次启动就自动生效。
-    update_config = home / "update.json"
-    if not update_config.exists():
-        candidates: list[Path] = []
-        if getattr(sys, "frozen", False):
-            candidates.append(Path(sys.executable).resolve().parent / "update.default.json")
-        candidates.append(_resource_root() / "update.default.json")
-        for candidate in candidates:
-            if candidate.is_file():
-                shutil.copy2(candidate, update_config)
-                break
+    default_url = _bundled_update_source()
+    if default_url:
+        _sync_update_source(home / "update.json", default_url, home)
 
     skills = home / "skills"
     bundled_skills = _resource_root() / "skills"

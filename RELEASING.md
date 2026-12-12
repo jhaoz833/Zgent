@@ -44,14 +44,15 @@ git push origin master --tags
 
 | Job | 产出 |
 | --- | --- |
-| `desktop-windows` | `Zgent-<版本>-win-x64.zip` + `latest.json`（PyInstaller 打包 + **自检通过**才产出） |
+| `desktop-windows` | `Zgent-<版本>-win-x64-setup.exe`（安装包）+ `Zgent-<版本>-win-x64.zip` + `latest.json`（PyInstaller 打包 + **自检通过**才产出） |
 | `sign-manifest` | `latest.json.sig`（Ed25519 签名，用环境 `release-signing` 里的私钥） |
 | `sdist-wheel` | 构建 sdist / wheel，校验打包元数据（**不挂到 Release**，PyPI 尚未启用） |
-| `publish` | 只把 Windows zip、`latest.json`、`latest.json.sig` 挂到 Release，并清掉旧版本遗留的其他资产 |
+| `publish` | 只把安装包、zip、`latest.json`、`latest.json.sig` 挂到 Release，并清掉旧版本遗留的其他资产 |
 | `verify-release` | 回下载 Release 上的 `latest.json` / `.sig`，用客户端同款逻辑验签 |
 
-构建会自动生成三个更新文件：
+构建会自动生成四个文件：
 
+- `dist/Zgent-<版本>-win-x64-setup.exe`：Inno Setup 安装包，普通用户的下载入口；
 - `dist/latest.json`：更新清单（版本、下载地址、SHA256、`key_id`），随 Release 一起上传；
 - `latest.json.sig`：清单签名（流水线里由 `sign-manifest` 产出，必须和清单放在同一个 Release）；
 - `dist/Zgent/update.default.json`：默认更新源，已打进 zip。用户第一次启动就会从
@@ -61,10 +62,10 @@ git push origin master --tags
 Release 说明取自 `CHANGELOG.md` 里 `## [<版本>]` 那一段；打标签前把该段落写好，
 否则说明里只剩一条提交链接。
 
-发布完去 <https://github.com/jhaoz833/Zgent/releases> 确认 zip、`latest.json` 都能下载即可。
+发布完去 <https://github.com/jhaoz833/Zgent/releases> 确认安装包、zip、`latest.json` 都能下载即可。
 `latest.json` 必须和 zip 放在同一个 Release 里，否则客户端检查更新会失败。
-Release 资产只保留三样：Windows zip、`latest.json`、`latest.json.sig`；后两个是自动更新
-用的，不要删，也不要让别的文件混进来（发布流水线会自动清掉多余资产）。
+Release 资产只保留四样：安装包 `*-setup.exe`、Windows zip、`latest.json`、`latest.json.sig`；
+后三个是自动更新用的，不要删，也不要让别的文件混进来（发布流水线会自动清掉多余资产）。
 
 ## 更新清单签名（一次性准备）
 
@@ -117,9 +118,42 @@ python -m pytest                  # 全量测试
 
 自检失败会让构建以非零码退出——这是有意的：宁可不发版，也不要发一个一启动就崩的包。
 
-## 下载的人怎么装快捷方式
+## 安装包怎么做的（Inno Setup）
 
-分发包 `Zgent-<版本>-win-x64.zip` 里已经带好了：
+`Zgent-<版本>-win-x64-setup.exe` 由 [Inno Setup](https://jrsoftware.org/isinfo.php) 6.6+ 编译，
+脚本是 `installer/zgent.iss`，向导美术（164x314 与 55x58 的深色位图）在 `installer/assets/`：
+
+```bash
+python scripts/make_installer_art.py     # 只有换视觉时才需要跑，产物已提交
+python build_windows.py --installer      # 打包 + 自检 + zip + latest.json + setup.exe
+```
+
+本机没装 Inno Setup 时 `--installer` 只打印一行提示，不影响其它产物；
+CI 里用 `choco install innosetup` 现装，`ISCC.exe` 默认在
+`C:\Program Files (x86)\Inno Setup 6`（`build_windows.py` 会自己去这几个位置找）。
+
+改脚本前先看这几个刻意的选择：
+
+| 设置 | 值 | 原因 |
+| --- | --- | --- |
+| `PrivilegesRequired` | `lowest` | 装到 `%LOCALAPPDATA%\Programs\Zgent`；自动更新要原地替换整个程序目录，Program Files 不可写会让更新失败 |
+| `DefaultDirName` | `{autopf}\Zgent` | 仍然可以在向导里改目录，但默认不弹 UAC |
+| `WizardStyle` | `modern dark` | 与桌面端深色界面同一套视觉 |
+| `MinVersion` | `10.0.17763` | 依赖 WebView2，Win7/8 上装上也跑不起来 |
+| 语言 | 中文 + 英文 | 官方 Inno 不自带中文，`installer/languages/ChineseSimplified.isl` 随仓库分发 |
+
+安装包和自更新是配套的：更新时 `zgent/updater.py` 会把整个程序目录换掉，所以脚本会把旧目录
+里的 `unins000.*` 搬进新目录（否则「卸载 Zgent」会指向已消失的文件），新版本启动成功后
+再删掉 `Zgent.old-<时间戳>` 回滚目录。
+
+## 下载的人怎么用
+
+**方式一（推荐）**：下载 `Zgent-<版本>-win-x64-setup.exe` → 双击 → 选安装目录 → 装完直接启动。
+桌面与开始菜单会有 Zgent，控制面板 / 设置里可以卸载。默认装在
+`%LOCALAPPDATA%\Programs\Zgent`，不需要管理员权限；卸载只删程序，不动
+`%LOCALAPPDATA%\Zgent` 里的账户、会话与工作区数据。
+
+**方式二**：下载 zip 解压，目录里已经带好了：
 
 | 文件 | 作用 |
 | --- | --- |
@@ -127,12 +161,7 @@ python -m pytest                  # 全量测试
 | `remove-shortcut.bat` | 双击后移除快捷方式（不删程序文件） |
 | `install-shortcut.ps1` | 上面两个调用的实际实现 |
 
-也就是说下载者的体验是：**解压 → 双击 `install-shortcut.bat` → 桌面出现图标**，
-不需要装 Python，也不需要跑任何命令行。
-
-如果想更接近传统安装器（控制面板里能卸载、能选安装目录），下一步可以换
-Inno Setup 或 NSIS 做真正的安装包；当前的 zip + 快捷方式脚本方案零额外依赖，
-先够用。
+zip 主要用途是应用内自动更新（`latest.json` 的 `url` 指向它），普通用户不用管。
 
 ## 发到 PyPI
 

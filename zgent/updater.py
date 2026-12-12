@@ -29,7 +29,8 @@
 ``ZGENT_UPDATE_ALLOW_UNSIGNED=1`` 才允许跳过验签。
 
 客户端只替换程序目录，不触碰 ``%LOCALAPPDATA%\\Zgent`` 下的账户、会话和
-工作区数据。更新脚本在新的 Zgent 进程启动后退出，旧目录留作回滚备份。
+工作区数据。安装版（``unins000.*``）在替换时会把卸载程序搬进新目录，旧目录在
+新版本启动成功后删除，启动失败则回滚。
 """
 
 from __future__ import annotations
@@ -690,17 +691,37 @@ try {
     throw "old process is still running"
   }
   Start-Sleep -Milliseconds 800
+  # 上次更新成功时应该已经删掉旧目录；这里清一遍历史遗留的回滚目录。
+  $targetLeaf = Split-Path -Leaf $Target
+  Get-ChildItem -LiteralPath (Split-Path -Parent $Target) -Filter "${targetLeaf}.old-*" -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+    Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+  }
   if (Test-Path -LiteralPath $Target) {
     $old = "$Target.old-$(Get-Date -Format 'yyyyMMddHHmmss')"
     Rename-Item -LiteralPath $Target -NewName (Split-Path -Leaf $old)
   }
   Move-Item -LiteralPath $Source -Destination $Target
+  # 安装版的控制面板卸载项指向 unins000.exe，它跟着旧目录被换走了；
+  # 不搬回来的话「卸载 Zgent」会失效。
+  if ($old) {
+    Get-ChildItem -LiteralPath $old -Filter "unins*" -File -ErrorAction SilentlyContinue | ForEach-Object {
+      Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $Target $_.Name) -Force
+    }
+  }
   Write-Log "replaced, starting $Exe"
   $new = Start-Process -FilePath $Exe -WorkingDirectory $Target -PassThru
   Write-Log "started pid $($new.Id), verifying"
   Start-Sleep -Seconds 12
   if ($new.HasExited) {
     throw "new version exited shortly after start"
+  }
+  if ($old -and (Test-Path -LiteralPath $old)) {
+    try {
+      Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction Stop
+      Write-Log "removed previous version dir"
+    } catch {
+      Write-Log "kept previous version dir: $($_.Exception.Message)"
+    }
   }
   Write-Log "done"
 } catch {

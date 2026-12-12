@@ -58,19 +58,31 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e ".[build]"
 
-      - name: 打包 + 自检 + 产出分发包
+      - name: 安装 Inno Setup
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          $iscc = python -c "import build_windows as b; print(b.find_iscc() or '')"
+          if (-not $iscc) { throw "Inno Setup 没装上，安装包是本版本的主要下载入口" }
+          Write-Output "ISCC: $iscc"
+
+      - name: 打包 + 自检 + 产出分发包与安装包
         env:
           ZGENT_GITHUB_REPO: ${{ github.repository }}
-        run: python build_windows.py --clean
+        run: python build_windows.py --clean --installer
 
       - name: 收集产物
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path release | Out-Null
           Copy-Item dist/Zgent-*-win-x64.zip release/
+          Copy-Item dist/Zgent-*-win-x64-setup.exe release/
           Copy-Item dist/latest.json release/
           if (-not (Test-Path "dist/Zgent/update.default.json")) {
             throw "缺少默认更新源 update.default.json"
+          }
+          if (-not (Test-Path "release/Zgent-*-win-x64-setup.exe")) {
+            throw "缺少安装包 Zgent-<版本>-win-x64-setup.exe"
           }
           $manifest = Get-Content dist/latest.json -Raw | ConvertFrom-Json
           if (-not $manifest.url -or -not $manifest.sha256) {
@@ -251,9 +263,10 @@ jobs:
               body = f"Zgent {version} 发布，详见 CHANGELOG。"
           # 普通用户只需要一个下载入口，清单与签名是自动更新用的，必须留在 Release 里。
           hint = (
-              f"> **下载**：Windows 用户只需要下载 `Zgent-{version}-win-x64.zip`；"
-              "`latest.json` / `latest.json.sig` 是应用内自动更新用的清单和签名，"
-              "不需要手动下载。\n\n"
+              f"> **下载**：Windows 用户下载 `Zgent-{version}-win-x64-setup.exe`，"
+              "双击后按向导安装即可（可自选安装目录，控制面板里可卸载）。\n"
+              f"> `Zgent-{version}-win-x64.zip` 是应用内自动更新用的包，"
+              "`latest.json` / `latest.json.sig` 是更新清单与签名，都不需要手动下载。\n\n"
           )
           body = hint + body
           body += (
@@ -279,7 +292,7 @@ jobs:
             gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' |
               while IFS= read -r asset; do
                 case "$asset" in
-                  latest.json|latest.json.sig|Zgent-*.zip) ;;
+                  latest.json|latest.json.sig|Zgent-*.zip|Zgent-*-setup.exe) ;;
                   *) gh release delete-asset "$TAG" "$asset" --repo "$GITHUB_REPOSITORY" --yes ;;
                 esac
               done
@@ -287,6 +300,7 @@ jobs:
               artifacts/latest.json \
               artifacts/latest.json.sig \
               artifacts/Zgent-*.zip \
+              artifacts/Zgent-*-setup.exe \
               --repo "$GITHUB_REPOSITORY" --clobber
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md
             echo "Release $TAG 已存在，产物与说明已更新"
@@ -297,7 +311,8 @@ jobs:
               --notes-file release-notes.md \
               artifacts/latest.json \
               artifacts/latest.json.sig \
-              artifacts/Zgent-*.zip
+              artifacts/Zgent-*.zip \
+              artifacts/Zgent-*-setup.exe
             echo "Release 已创建：$TAG"
           fi
 

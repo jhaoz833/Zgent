@@ -949,7 +949,27 @@ function renderUpdate(data) {
   const hint = $("updateHint");
   hint.textContent = text || "—";
   hint.className = `help${phase === "error" ? " bad" : ""}`;
+  notifyUpdateState(phase);
   return data;
+}
+
+/* 设置页在 iframe 里，主界面靠这条消息决定是否在设置入口挂「新版」标记 */
+function notifyUpdateState(phase) {
+  try {
+    window.parent.postMessage({ type: "zgent-update-state", phase: phase || "idle" }, "*");
+  } catch (error) { /* ignore */ }
+}
+
+/* 启动静默检查的开关是纯界面偏好，跟主题一样存在浏览器里 */
+function initUpdateAutoCheck() {
+  const box = $("updateAutoCheck");
+  if (!box) return;
+  let stored = "on";
+  try { stored = localStorage.getItem("zgent.update.autocheck") || "on"; } catch (error) { stored = "on"; }
+  box.checked = stored !== "off";
+  box.addEventListener("change", () => {
+    try { localStorage.setItem("zgent.update.autocheck", box.checked ? "on" : "off"); } catch (error) { /* ignore */ }
+  });
 }
 
 async function loadUpdate() {
@@ -984,6 +1004,7 @@ async function postUpdate(path, body) {
 }
 
 function bindUpdateActions() {
+  initUpdateAutoCheck();
   const hint = $("updateHint");
   const showError = (error) => {
     hint.className = "help bad";

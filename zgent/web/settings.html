@@ -304,6 +304,13 @@
               <button type="button" data-update-channel="beta">测试版</button>
             </div>
           </div>
+          <div class="field wide">
+            <label class="check-line" for="updateAutoCheck">
+              <input id="updateAutoCheck" type="checkbox" checked>
+              <span>启动时自动检查更新</span>
+            </label>
+            <p class="help">打开软件几秒后在后台静默查一次更新源，只拉清单不下载；有新版本时左下角账户入口与「设置」菜单会打上标记。关掉后只在手动点「检查更新」时联网。</p>
+          </div>
           <div class="update-actions">
             <button class="btn" id="updateCheck" type="button">检查更新</button>
             <button class="btn primary" id="updateDownload" type="button" hidden>下载更新</button>
