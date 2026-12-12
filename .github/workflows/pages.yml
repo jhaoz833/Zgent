@@ -10,7 +10,6 @@ on:
     branches: [master]
     paths:
       - "docs/zgent-intro/**"
-      - "docs/zgent-online/**"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -37,14 +36,11 @@ jobs:
         run: |
           mkdir -p _site
           cp -R docs/zgent-intro/. _site/
-          # 在线版放在 /online/ 子路径：它全部用相对路径，无需改写。
-          cp -R docs/zgent-online _site/online
           # Pages 根路径必须有 index.html，源文件叫 zgent-intro.html。
           cp _site/zgent-intro.html _site/index.html
           touch _site/.nojekyll
           test -f _site/index.html
           test -f _site/sitemap.xml
-          test -f _site/online/index.html
           # 自定义域名靠站点根目录的 CNAME 文件生效。文件放在
           # docs/zgent-intro/CNAME（一行域名），这里只做提示：
           # 文件缺失时 GitHub 的域名设置会在每次部署后被清空。
