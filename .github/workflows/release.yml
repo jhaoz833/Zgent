@@ -14,6 +14,12 @@ on:
 permissions:
   contents: write
 
+# Windows runner 的默认控制台编码是 cp1252，脚本里的中文输出会直接
+# UnicodeEncodeError；统一强制 UTF-8，避免构建脚本在第一步就崩。
+env:
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: utf-8
+
 # 同一次发布不并发；连推两个标签时也避免互相覆盖 Release 资产。
 concurrency:
   group: release-${{ github.ref }}
