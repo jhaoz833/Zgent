@@ -1,0 +1,54 @@
+name: Pages
+
+# 把 docs/zgent-intro 的落地页发布到 GitHub Pages：
+# https://jhaoz833.github.io/Zgent/
+#
+# 首次运行会尝试自动开启 Pages；如果仓库设置里不允许，去
+# Settings → Pages → Source 选择 “GitHub Actions” 后重跑一次即可。
+on:
+  push:
+    branches: [master]
+    paths:
+      - "docs/zgent-intro/**"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    name: 发布落地页
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 准备站点目录
+        run: |
+          mkdir -p _site
+          cp -R docs/zgent-intro/. _site/
+          # Pages 根路径必须有 index.html，源文件叫 zgent-intro.html。
+          cp _site/zgent-intro.html _site/index.html
+          touch _site/.nojekyll
+          test -f _site/index.html
+          find _site -maxdepth 2 -type f | sort
+
+      - uses: actions/configure-pages@v5
+        with:
+          enablement: true
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - id: deployment
+        uses: actions/deploy-pages@v4
