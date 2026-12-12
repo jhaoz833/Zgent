@@ -238,11 +238,13 @@ jobs:
             echo "::error::缺少 latest.json.sig，拒绝发布未签名的更新清单"
             exit 1
           fi
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" artifacts/* --clobber
+          # 这个 job 不 checkout 代码，gh 无法从 git remote 推断仓库，必须显式 --repo。
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" artifacts/* --repo "$GITHUB_REPOSITORY" --clobber
             echo "Release $TAG 已存在，产物已覆盖上传"
           else
             gh release create "$TAG" \
+              --repo "$GITHUB_REPOSITORY" \
               --title "Zgent $TAG" \
               --generate-notes \
               artifacts/*
@@ -276,6 +278,7 @@ jobs:
           mkdir -p verify
           for attempt in 1 2 3 4 5 6 7 8 9 10; do
             if gh release download "$TAG" \
+              --repo "$GITHUB_REPOSITORY" \
               --pattern "latest.json" \
               --pattern "latest.json.sig" \
               --dir verify --clobber; then
