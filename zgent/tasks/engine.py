@@ -108,7 +108,17 @@ class TaskEngine:
                     parts.append(chunk.text)
             return parts
 
-        parts = await asyncio.wait_for(consume(), timeout=self.call_timeout)
+        # 单次调用超时不能越过任务的整体墙钟预算：此前只在步骤之间检查
+        # deadline，一次卡住的模型流仍可再跑满 call_timeout，任务总时长
+        # 远超 max_seconds。这里按剩余预算收紧，预算耗尽立即中断。
+        timeout = self.call_timeout
+        if self.deadline:
+            remaining = self.deadline - time.time()
+            if remaining <= 0:
+                raise TimeoutError("超出时间预算")
+            timeout = min(timeout, remaining)
+
+        parts = await asyncio.wait_for(consume(), timeout=timeout)
         return "".join(parts).strip()
 
     async def run(self, task: Task, resume: bool = False) -> Task:

@@ -660,6 +660,19 @@ function setBenchDefault(open, persist = true) {
   });
 }
 
+function setIntroDefault(on, persist = true) {
+  if (persist) {
+    try {
+      localStorage.setItem("zgent.intro", on ? "on" : "off");
+      // 重新打开时清掉「今天已播」的记录，下次启动就能再看一遍。
+      if (on) localStorage.removeItem("zgent.intro.day");
+    } catch (error) { /* ignore */ }
+  }
+  document.querySelectorAll("[data-intro-choice]").forEach((button) => {
+    button.setAttribute("aria-pressed", String((button.dataset.introChoice === "on") === on));
+  });
+}
+
 function bindPreferences() {
   const override = new URLSearchParams(location.search).get("theme");
   let stored;
@@ -699,6 +712,13 @@ function bindPreferences() {
       try { localStorage.setItem("zgent-font-size", String(value)); } catch (error) { /* ignore */ }
     });
   }
+
+  let introOn;
+  try { introOn = localStorage.getItem("zgent.intro") !== "off"; } catch (error) { introOn = true; }
+  setIntroDefault(introOn, false);
+  document.querySelectorAll("[data-intro-choice]").forEach((button) => {
+    button.addEventListener("click", () => setIntroDefault(button.dataset.introChoice === "on"));
+  });
 }
 
 /* -------------------------------------------------------------------- 账户 */
@@ -1031,7 +1051,11 @@ function showSection(name) {
     panel.hidden = !ids.has(panel.id);
   });
   document.querySelectorAll(".side-nav nav a").forEach((link) => {
-    link.classList.toggle("active", link.dataset.section === group);
+    const active = link.dataset.section === group;
+    link.classList.toggle("active", active);
+    // 读屏软件靠 aria-current 判断「当前页」，只有 class 是不够的。
+    if (active) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
   });
   const content = document.querySelector(".content");
   if (content) content.scrollTop = 0;
@@ -1138,5 +1162,204 @@ async function boot() {
     $("statusSub").textContent = error.message;
   }
 }
+
+/* ---------------------------------------------------------------- selects
+   原生 <select> 的弹层由系统绘制：浅色主题下是白底黑字，深色主题下是系统色，
+   和界面里的扁平表面完全不是一套。这里保留原生控件（脚本照旧读写 .value 与
+   .selectedIndex），只把它移出可视区，在它上面盖一个同款按钮与自绘菜单。 */
+(function skinSelects() {
+  const CARET =
+    '<svg class="zg-select-caret" viewBox="0 0 16 16" fill="none" stroke="currentColor"' +
+    ' stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="m4 6.5 4 4 4-4"/></svg>';
+  const CHECK =
+    '<svg class="zg-select-check" viewBox="0 0 16 16" fill="none" stroke="currentColor"' +
+    ' stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="m3.5 8.5 3 3 6-6.5"/></svg>';
+  const valueDesc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value");
+  const indexDesc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "selectedIndex");
+  let current = null;
+
+  function labelOf(select) {
+    const option = select.selectedIndex >= 0 ? select.options[select.selectedIndex] : null;
+    return option ? option.textContent.trim() : "";
+  }
+
+  function sync(select) {
+    const skin = select.__zgSkin;
+    if (!skin) return;
+    const text = labelOf(select);
+    if (skin.value.textContent !== text) skin.value.textContent = text;
+    skin.root.dataset.empty = select.selectedIndex < 0 ? "true" : "false";
+    skin.button.disabled = select.disabled;
+  }
+
+  function close() {
+    if (!current) return;
+    const { menu, root, button } = current;
+    root.dataset.open = "false";
+    button.setAttribute("aria-expanded", "false");
+    menu.remove();
+    current = null;
+  }
+
+  function choose(select, index) {
+    close();
+    select.selectedIndex = index;
+    select.dispatchEvent(new Event("input", { bubbles: true }));
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    sync(select);
+  }
+
+  function open(select) {
+    close();
+    const skin = select.__zgSkin;
+    if (!skin || select.disabled) return;
+
+    const rect = skin.button.getBoundingClientRect();
+    const menu = document.createElement("div");
+    menu.className = "zg-select-menu";
+    menu.setAttribute("role", "listbox");
+    menu.style.left = rect.left + "px";
+    menu.style.width = rect.width + "px";
+    menu.style.minWidth = Math.min(Math.max(rect.width, 160), window.innerWidth - 16) + "px";
+
+    Array.from(select.options).forEach((option, index) => {
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = "zg-select-option";
+      item.setAttribute("role", "option");
+      item.setAttribute("aria-selected", index === select.selectedIndex ? "true" : "false");
+      item.disabled = option.disabled;
+      const text = document.createElement("span");
+      text.textContent = option.textContent.trim();
+      item.appendChild(text);
+      item.insertAdjacentHTML("beforeend", CHECK);
+      item.addEventListener("click", () => choose(select, index));
+      menu.appendChild(item);
+    });
+
+    document.body.appendChild(menu);
+    const below = rect.bottom + 6;
+    const above = rect.top - menu.offsetHeight - 6;
+    const flip = below + menu.offsetHeight > window.innerHeight - 8 && above > 8;
+    menu.style.top = (flip ? above : below) + "px";
+
+    current = { menu, root: skin.root, button: skin.button };
+    skin.root.dataset.open = "true";
+    skin.button.setAttribute("aria-expanded", "true");
+
+    const target =
+      menu.querySelector('[aria-selected="true"]:not(:disabled)') ||
+      menu.querySelector(".zg-select-option:not(:disabled)");
+    if (target) target.focus({ preventScroll: true });
+  }
+
+  function enhance(select) {
+    if (select.__zgSkin) return;
+
+    const root = document.createElement("div");
+    root.className = "zg-select";
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "zg-select-btn";
+    button.setAttribute("aria-haspopup", "listbox");
+    button.setAttribute("aria-expanded", "false");
+    button.innerHTML = '<span class="zg-select-value"></span>' + CARET;
+
+    select.classList.add("zg-native-select");
+    select.setAttribute("tabindex", "-1");
+    select.setAttribute("aria-hidden", "true");
+    select.parentNode.insertBefore(root, select);
+    root.appendChild(select);
+    root.appendChild(button);
+
+    select.__zgSkin = { root, button, value: button.querySelector(".zg-select-value") };
+
+    select.addEventListener("change", () => sync(select));
+    button.addEventListener("click", () => {
+      if (root.dataset.open === "true") close();
+      else open(select);
+    });
+    button.addEventListener("keydown", (event) => {
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        open(select);
+      }
+    });
+
+    // label[for] 原本指向被藏起来的原生控件，点标签会聚焦到不可见元素。
+    const label = select.id ? document.querySelector(`label[for="${select.id}"]`) : null;
+    if (label) {
+      label.removeAttribute("for");
+      label.addEventListener("click", (event) => {
+        event.preventDefault();
+        button.focus({ preventScroll: true });
+        open(select);
+      });
+    }
+
+    // 设置页大量直接赋值 .value，拦一层才能在赋值后立刻更新按钮文案。
+    Object.defineProperty(select, "value", {
+      configurable: true,
+      get() { return valueDesc.get.call(this); },
+      set(next) { valueDesc.set.call(this, next); sync(select); },
+    });
+    Object.defineProperty(select, "selectedIndex", {
+      configurable: true,
+      get() { return indexDesc.get.call(this); },
+      set(next) { indexDesc.set.call(this, next); sync(select); },
+    });
+
+    new MutationObserver(() => sync(select)).observe(select, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["disabled"],
+    });
+    sync(select);
+  }
+
+  document.querySelectorAll("select").forEach(enhance);
+
+  document.addEventListener("keydown", (event) => {
+    if (!current) return;
+    const items = Array.from(current.menu.querySelectorAll(".zg-select-option:not(:disabled)"));
+    const at = items.indexOf(document.activeElement);
+    if (event.key === "Escape") {
+      event.preventDefault();
+      const button = current.button;
+      close();
+      button.focus({ preventScroll: true });
+      return;
+    }
+    if (event.key === "Tab") {
+      close();
+      return;
+    }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      if (!items.length) return;
+      const next = event.key === "ArrowDown"
+        ? items[(at + 1) % items.length]
+        : items[at <= 0 ? items.length - 1 : at - 1];
+      next.focus({ preventScroll: true });
+      return;
+    }
+    if ((event.key === "Enter" || event.key === " ") && at >= 0) {
+      event.preventDefault();
+      items[at].click();
+    }
+  }, true);
+
+  document.addEventListener("pointerdown", (event) => {
+    if (!current) return;
+    if (current.menu.contains(event.target) || current.button.contains(event.target)) return;
+    close();
+  }, true);
+
+  window.addEventListener("resize", close);
+  window.addEventListener("scroll", close, true);
+})();
 
 boot();

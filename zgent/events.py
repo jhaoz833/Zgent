@@ -8,6 +8,7 @@ from typing import Any
 EVENT_TYPES = (
     "turn_start",      # 一轮开始
     "intent",          # 意图读数：先给规则版，模型版完成后再覆盖一次
+    "steer_applied",   # 运行中插话已注入，下一步模型可见
     "text_delta",      # 模型文本增量
     "reasoning_delta",  # 模型推理过程增量（服务返回 reasoning_content 时才有）
     "tool_call",       # 即将执行的工具调用

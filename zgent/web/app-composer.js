@@ -27,6 +27,11 @@ function syncAcceptCount() {
   }
   const toggle = $("acceptToggle");
   if (toggle) toggle.classList.toggle("on", count > 0 || !$("acceptPanel").hidden);
+  // 填了标准但没勾独立验收时，明确提示「本轮不会有逐条判定」，
+  // 避免验收页一直空着被误认为功能失效。
+  const verify = $("verifyToggle");
+  const hint = $("acceptHint");
+  if (hint) hint.hidden = !(count > 0 && verify && !verify.checked);
 }
 
 /* ---------------------------------------------------------- 四个标准件 */
@@ -383,29 +388,81 @@ function syncInlineMenus() {
 }
 
 /* ------------------------------------------------------------------ 排队 */
+/* 队列按会话隔离：A 会话在生成时排的消息，不会跑到切过去的 B 会话里。 */
+function queueEntry(key = runKey()) {
+  let entry = state.queues.get(key);
+  if (!entry) {
+    entry = { project: state.project, session: state.session, items: [] };
+    state.queues.set(key, entry);
+  }
+  return entry;
+}
+
+function currentQueue() {
+  const entry = state.queues.get(runKey());
+  return entry ? entry.items : [];
+}
+
 function renderQueue() {
   const box = $("queue");
   const items = $("queueItems");
   if (!box || !items) return;
-  box.hidden = state.queue.length === 0;
-  items.innerHTML = state.queue.map((text, position) => `
+  const queue = currentQueue();
+  box.hidden = queue.length === 0;
+  items.innerHTML = queue.map((text, position) => `
     <span class="queue-item">
       <span class="queue-text">${escapeHtml(text)}</span>
       <button type="button" class="attach-x" data-queue="${position}" aria-label="移出队列">×</button>
     </span>`).join("");
 }
 
-function enqueue(text) {
-  state.queue.push(text);
+function enqueue(text, key = runKey()) {
+  queueEntry(key).items.push(text);
   renderQueue();
-  toast("正在生成，已加入队列，结束后自动发送", "");
+  toast("正在生成，已加入本会话队列；要立即引导请按 Ctrl+Enter", "");
 }
 
-function flushQueue() {
-  if (!state.queue.length) return;
-  const next = state.queue.shift();
+function flushQueue(key = runKey()) {
+  const entry = state.queues.get(key);
+  if (!entry || !entry.items.length) return;
+  // 同一会话已有任务在跑时不抢跑，等它结束再来。
+  if (state.runs.has(key) || state.remoteRuns.has(key)) return;
+  const next = entry.items.shift();
   renderQueue();
-  send(next);
+  send(next, { project: entry.project, session: entry.session });
+}
+
+/* 运行中插话：不动当前流，投递进该会话 Agent 的收件箱，下一步生效。
+   与排队不同——排队要等整轮结束，插话只等当前这一步。 */
+async function steerInput() {
+  const input = $("input");
+  if (!input) return;
+  const message = input.value.trim();
+  if (!message || !state.session) return;
+  // 任务刚好结束：按普通消息发送，别让引导落空。
+  if (!sessionRunning(state.session, state.project)) {
+    input.value = "";
+    resizeInput();
+    send(message);
+    return;
+  }
+  try {
+    const { response, data } = await apiPost("/api/steer", {
+      session: state.session,
+      text: message,
+    });
+    if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+    input.value = "";
+    resizeInput();
+    toast("引导已提交，将在下一步生效", "good");
+    logTrail("steer", `插入引导：${message.slice(0, 120)}`);
+    const run = state.runs.get(runKey());
+    if (run && runVisible(run) && run.wrap && run.wrap.isConnected) {
+      noticeLine(run.tools, "引导已提交，等待下一步生效…");
+    }
+  } catch (error) {
+    toast("插话失败：" + error.message, "bad");
+  }
 }
 
 /* ------------------------------------------------------------------ 快捷 */
@@ -450,7 +507,7 @@ function syncDock() {
 }
 
 /* ------------------------------------------------------------ 工具与审批 */
-function addToolChip(container, data, registry) {
+function addToolChip(container, data, registry, silent = false) {
   const chip = document.createElement("div");
   chip.className = "tool";
   chip.dataset.open = "false";
@@ -477,7 +534,7 @@ function addToolChip(container, data, registry) {
 
   container.appendChild(chip);
   registry.set(data.id, { chip, start: performance.now() });
-  logCall(data.id, data.name, data.arguments);
+  if (!silent) logCall(data.id, data.name, data.arguments);
   scrollDown();
   return chip;
 }
@@ -515,27 +572,46 @@ function addApprovalCard(container, data) {
 async function resolveApproval(card, approved) {
   if (!card || card.dataset.done === "true") return;
   card.dataset.done = "true";
-  card.querySelectorAll("button").forEach((button) => { button.disabled = true; });
+  const buttons = [...card.querySelectorAll("button")];
+  buttons.forEach((button) => { button.disabled = true; });
   try {
-    await apiPost(`/api/approvals/${encodeURIComponent(card.dataset.id)}`, { approved });
+    const { response, data } = await apiPost(
+      `/api/approvals/${encodeURIComponent(card.dataset.id)}`, { approved }
+    );
+    // 审批可能已经超时或随任务一起被收口：必须把失败显式还给用户，
+    // 否则按钮永久禁用，卡片看起来就像「点了没反应」。
+    if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
   } catch (error) {
+    card.dataset.done = "false";
+    buttons.forEach((button) => { button.disabled = false; });
     toast("审批提交失败：" + error.message, "bad");
   }
 }
 
-function markApproval(card, approved) {
+function markApproval(card, approved, reason = "") {
   if (!card) return;
   state.pending.delete(card.dataset.id);
   card.dataset.state = approved ? "approved" : "denied";
+  const closed = approved ? "已批准"
+    : reason === "timeout" ? "已超时"
+    : reason === "cancelled" ? "已取消"
+    : "已拒绝";
   const badge = card.querySelector(".approval-badge");
-  if (badge) badge.textContent = approved ? "已批准" : "已拒绝";
+  if (badge) badge.textContent = closed;
+  const result = approved ? "已批准"
+    : reason === "timeout" ? "等待超时，已自动拒绝"
+    : reason === "cancelled" ? "任务已停止，审批作废"
+    : "已拒绝，未执行";
   card.querySelector(".approval-actions").innerHTML =
-    `<span class="approval-result">${approved ? "已批准，执行中" : "已拒绝，未执行"}</span>`;
+    `<span class="approval-result">${result}</span>`;
 }
 
 function pendingApprovalCard() {
-  const first = state.pending.values().next();
-  return first.done ? null : first.value;
+  // 只响应当前页面里可见的审批卡：后台会话的待批准项切回去再处理。
+  for (const card of state.pending.values()) {
+    if (document.contains(card)) return card;
+  }
+  return null;
 }
 
 /* -------------------------------------------------------------- 事件处理 */
@@ -567,25 +643,31 @@ function noticeLine(container, text) {
 
 function handleEvent(event, context) {
   const data = event.data || {};
+  // 后台会话的事件只进它自己的气泡，不污染当前正在看的会话面板。
+  const visible = typeof context.visible === "function" ? context.visible() : true;
+  const log = (kind, text, extra) => {
+    if (visible) logTrail(kind, text, extra);
+  };
   if (event.type === "turn_start") {
-    setPerf({ ttft: 0, tps: 0 });
-    logTrail("turn", "开始本轮");
+    if (visible) setPerf({ ttft: 0, tps: 0 });
+    log("turn", "开始本轮");
     return;
   }
   if (event.type === "intent") {
-    renderIntent(data);
+    if (visible) renderIntent(data);
     const reading = data.reading || {};
-    if (data.status === "ready" && reading.summary) {
-      logTrail("intent", `意图：${reading.summary}`);
+    if (visible && data.status === "ready" && reading.summary) {
+      log("intent", `意图：${reading.summary}`);
     }
     return;
   }
   if (event.type === "turn_end") {
+    if (!visible) return;
     const usage = data.usage || {};
     const seconds = state.perf.startedAt ? (performance.now() - state.perf.startedAt) / 1000 : 0;
     const completion = Number(usage.completion_tokens || 0);
     setPerf({ tps: seconds > 0.4 && completion ? completion / seconds : 0 });
-    logTrail("turn", `本轮结束${completion ? `，输出约 ${completion} token` : ""}`);
+    log("turn", `本轮结束${completion ? `，输出约 ${completion} token` : ""}`);
     return;
   }
   if (event.type === "reasoning_delta") {
@@ -597,60 +679,76 @@ function handleEvent(event, context) {
     return;
   }
   if (event.type === "tool_call") {
-    addToolChip(context.tools, data, context.registry);
-    logTrail("tool", `调用 ${data.name || "tool"}`, data.arguments || "");
+    addToolChip(context.tools, data, context.registry, !visible);
+    log("tool", `调用 ${data.name || "tool"}`, data.arguments || "");
     return;
   }
   if (event.type === "tool_result") {
     const entry = context.registry.get(data.id);
     if (entry) finishTool(entry, data.output);
-    finishCall(data.id, data.output);
-    logTrail("result", `${data.name || "工具"} 返回`, String(data.output || "").slice(0, 400));
+    if (visible) finishCall(data.id, data.output);
+    log("result", `${data.name || "工具"} 返回`, String(data.output || "").slice(0, 400));
     scrollDown();
     return;
   }
+  if (event.type === "steer_applied") {
+    noticeLine(context.tools, `已插入引导：${String(data.text || "").slice(0, 120)}`);
+    log("steer", "引导已生效");
+    return;
+  }
   if (event.type === "approval_required") {
+    // 审批卡挂在本次运行的工具容器里：先确保气泡真的在文档上，
+    // 否则卡片会生成在一个脱离 DOM 的 div 里——界面看不到、键盘也响应不了，
+    // 只能等服务器超时，表现就是「卡死」。
+    if (visible) mountRunBubble(context.run);
     context.approvals.set(data.id, addApprovalCard(context.tools, data));
-    logTrail("approval", `等待批准：${data.name || ""}`);
+    if (visible) {
+      selectTab("tools");
+    } else {
+      toast("另一个会话需要你批准工具调用，切回去处理", "bad");
+    }
+    log("approval", `等待批准：${data.name || ""}`);
     return;
   }
   if (event.type === "approval_resolved") {
-    markApproval(context.approvals.get(data.id), Boolean(data.approved));
-    logTrail("approval", data.approved ? "已批准" : "已拒绝");
+    markApproval(context.approvals.get(data.id), Boolean(data.approved), data.reason || "");
+    log("approval", data.approved ? "已批准" : "已拒绝");
     return;
   }
   if (event.type === "todo_updated") {
-    setTodos(data);
-    selectTab("plan");
-    logTrail("plan", `计划更新：${data.completed || 0}/${data.total || 0}`);
+    if (visible) {
+      setTodos(data);
+      selectTab("plan");
+    }
+    log("plan", `计划更新：${data.completed || 0}/${data.total || 0}`);
     return;
   }
   if (event.type === "workspace_changed") {
-    if (state.tab === "files") loadFiles();
-    logTrail("workspace", "工作区有改动");
+    if (visible && state.tab === "files") loadFiles();
+    log("workspace", "工作区有改动");
     return;
   }
   if (event.type === "skill_selected") {
     noticeLine(context.tools, `自动选择能力包：${data.name || ""}（${Number(data.score || 0).toFixed(2)}）`);
-    logTrail("skill", `自动选择 ${data.name || ""}`);
+    log("skill", `自动选择 ${data.name || ""}`);
     return;
   }
   if (event.type === "verification") {
-    pushChecks(data);
+    if (visible) pushChecks(data);
     const failed = (data.checks || []).filter((item) => !item.passed);
     noticeLine(context.tools, data.passed
       ? "验收通过"
       : `验收未通过${failed.length ? `：${failed.map((item) => item.name).join("、")}` : ""}`);
-    logTrail("verify", data.passed ? "验收通过" : "验收未通过");
+    log("verify", data.passed ? "验收通过" : "验收未通过");
     return;
   }
   if (event.type === "repair_started") {
     noticeLine(context.tools, `开始修复 ${data.attempt || 0}/${data.max_repairs || 0}`);
-    logTrail("repair", `修复 ${data.attempt || 0}/${data.max_repairs || 0}`);
+    log("repair", `修复 ${data.attempt || 0}/${data.max_repairs || 0}`);
     return;
   }
   if (event.type === "usage") {
-    setUsage(data);
+    if (visible) setUsage(data);
     return;
   }
   if (event.type === "context_compacted") {
@@ -660,26 +758,32 @@ function handleEvent(event, context) {
     noticeLine(context.tools, dropped
       ? `上下文已压缩${reason}：丢弃 ${dropped} 条早期历史，保留约 ${kept} token`
       : `上下文已压缩${reason}：旧工具输出已裁剪，保留约 ${kept} token`);
-    logTrail("context", "上下文已压缩");
+    log("context", "上下文已压缩");
+    return;
+  }
+  if (event.type === "run_truncated") {
+    if (context.run) context.run.truncated = true;
+    log("error", "输出被截断，可点「继续生成」接着写");
     return;
   }
   if (event.type === "error") {
+    if (context.run) context.run.failed = true;
     const box = document.createElement("div");
     box.className = "error-box";
     box.textContent = data.message || "未知错误";
     context.tools.appendChild(box);
-    logTrail("error", data.message || "未知错误");
+    log("error", data.message || "未知错误");
     scrollDown();
     return;
   }
   if (event.type === "run_cancelled") {
     noticeLine(context.tools, "已停止本轮任务。");
-    logTrail("turn", "本轮被取消");
+    log("turn", "本轮被取消");
     return;
   }
   if (event.type === "notice") {
     noticeLine(context.tools, data.message || "");
-    logTrail("notice", data.message || "");
+    log("notice", data.message || "");
   }
 }
 
@@ -699,108 +803,264 @@ function setBusy(busy) {
   const hint = $("composerHint");
   if (hint) {
     hint.innerHTML = busy
-      ? "<kbd>Esc</kbd> 停止 · 直接发送会排队"
+      ? "<kbd>Esc</kbd> 停止 · Enter 排队 · <kbd>Ctrl</kbd>+<kbd>Enter</kbd> 插话引导"
       : "<kbd>Enter</kbd> 发送 · <kbd>Shift</kbd>+<kbd>Enter</kbd> 换行 · <kbd>/</kbd> 命令";
   }
   const composer = $("composer");
   if (composer) composer.dataset.busy = busy ? "true" : "false";
 }
 
-async function send(text) {
-  const message = String(text || "").trim();
-  if (!message) return;
-  if (state.busy) { enqueue(message); return; }
+/* 后台会话的实时气泡：切走再切回时复用同一个工具容器，
+   已经出现的工具卡片与审批卡不会丢。 */
+function runVisible(run) {
+  return run.project === state.project && run.session === state.session;
+}
 
-  state.busy = true;
-  setBusy(true);
-  closeInlineMenu();
-
-  const attachments = state.attachments.slice();
-  state.attachments = [];
-  renderAttachments();
-
-  addMessage("user", message);
-  if (state.messages.filter((item) => item.role === "user").length === 1) {
-    setStageTitle(sessionTitleFrom([{ role: "user", content: message }]));
-  }
-
-  const acceptance = readAcceptance();
-  const verify = $("verifyToggle").checked && acceptance.length > 0;
-  resetRunPanels();
-  // 轨迹不清空：它是这段对话的时间线，每轮清空就断片了。
-  // 轮次边界由 turn_start 写下的「开始本轮」标记，切会话时才清。
-  resetIntent();
+function mountRunBubble(run) {
+  if (!runVisible(run)) return null;
+  if (run.wrap && run.wrap.isConnected) return run.wrap;
 
   const wrap = document.createElement("article");
   wrap.className = "msg assistant";
-  const record = { role: "assistant", content: "", index: null, raw: "", wrap };
-  state.messages.push(record);
+  wrap.dataset.run = run.key;
 
   const meta = document.createElement("div");
   meta.className = "msg-meta";
-  meta.innerHTML = `<span class="who">Zgent</span><span class="status">思考中…</span>`;
+  meta.innerHTML = `<span class="who">Zgent</span><span class="status">${run.done ? "" : "生成中…"}</span>`;
   const status = meta.querySelector(".status");
+
+  const body = document.createElement("div");
+  body.className = run.done ? "body prose" : "body streaming prose";
+  const textNode = document.createElement("span");
+  textNode.textContent = run.raw;
+  body.appendChild(textNode);
+  if (!run.done) {
+    const caret = document.createElement("span");
+    caret.className = "caret";
+    body.appendChild(caret);
+    run.caret = caret;
+  }
+
+  if (!run.actions) {
+    run.actions = document.createElement("div");
+    run.actions.className = "msg-actions";
+  }
+
+  wrap.append(meta, run.tools, body, run.actions);
+  if (run.reasoningRaw) {
+    const box = ensureReasoning(wrap);
+    box.querySelector(".reasoning-body").textContent = run.reasoningRaw;
+  }
+  thread().appendChild(wrap);
+  run.wrap = wrap;
+  run.body = body;
+  run.textNode = textNode;
+  run.status = status;
+
+  if (!run.record) {
+    run.record = { role: "assistant", content: run.raw, index: null, end: null, raw: run.raw, wrap };
+  }
+  if (!state.messages.includes(run.record)) state.messages.push(run.record);
+  run.record.wrap = wrap;
+  syncThreadEmpty();
+  scrollDown(true);
+  return wrap;
+}
+
+function finalizeRun(run, aborted = false, failed = false) {
+  run.done = true;
+  if (run.caret) {
+    run.caret.remove();
+    run.caret = null;
+  }
+  if (!run.wrap || !run.wrap.isConnected) {
+    // 后台结束：内容已由服务端落盘，回到该会话时 bootstrap 会给出完整消息。
+    if (run.record) {
+      run.record.content = run.raw;
+      run.record.raw = run.raw;
+    }
+    return;
+  }
+  if (run.body) {
+    run.body.classList.remove("streaming");
+    run.body.classList.add("prose");
+    if (run.raw) {
+      run.body.innerHTML = renderMarkdown(run.raw);
+      if (aborted) {
+        const flag = document.createElement("span");
+        flag.className = "stopped";
+        flag.textContent = "已停止生成";
+        run.body.appendChild(flag);
+      }
+    } else if (aborted) {
+      run.body.innerHTML = `<span class="stopped">已停止生成</span>`;
+    } else {
+      run.body.innerHTML = `<span style="color:var(--ink-4)">（本轮没有文本输出）</span>`;
+    }
+  }
+  if (run.status) {
+    run.status.remove();
+    run.status = null;
+  }
+  const reasoningBox = run.wrap.querySelector(".reasoning");
+  if (reasoningBox && run.reasoningStartedAt) {
+    const seconds = (performance.now() - run.reasoningStartedAt) / 1000;
+    const label = reasoningBox.querySelector(".reasoning-time");
+    if (label) label.textContent = `已思考 ${seconds.toFixed(1)} 秒`;
+  }
+  if (run.actions) {
+    run.actions.innerHTML = "";
+    run.actions.dataset.ready = "false";
+    const record = run.record || {
+      role: "assistant", content: run.raw, index: null, raw: run.raw, wrap: run.wrap,
+    };
+    record.content = run.raw;
+    record.raw = run.raw;
+    record.wrap = run.wrap;
+    run.record = record;
+    run.wrap.dataset.raw = run.raw;
+    fillMessageActions(run.actions, record);
+    if (run.rejected) {
+      // 服务端还没落盘，原样重发即可；气泡已经在，不用再画一条用户消息。
+      run.actions.appendChild(actionButton("重试", "重新发送这条消息", () => {
+        send(run.prompt, { project: run.project, session: run.session }, {
+          resend: true,
+          attachments: run.attachments,
+        });
+      }));
+    } else if (aborted || failed || run.truncated) {
+      run.actions.appendChild(actionButton("继续生成", "从中断处继续", () => {
+        send("继续刚才中断的输出，从停下的地方接着写，不要重复已经写过的内容。", {
+          project: run.project,
+          session: run.session,
+        });
+      }));
+    }
+  }
+  scrollDown();
+}
+
+/* options.resend：这条消息的气泡已经画过了（重试场景），别再画一遍。
+   options.attachments：重试时沿用上一轮已经上传好的附件，不必重新选。 */
+async function send(text, target = null, options = {}) {
+  const message = String(text || "").trim();
+  if (!message) return;
+  const projectId = (target && target.project) || state.project;
+  const sessionId = (target && target.session) || state.session;
+  if (!sessionId) { toast("请先新建一个会话", "bad"); return; }
+  const key = runKey(projectId, sessionId);
+  const visible = projectId === state.project && sessionId === state.session;
+
+  // 同一会话本地正在生成 -> 排队；其他页面正在生成 -> 不排死队，直接说明原因。
+  if (state.runs.has(key)) { enqueue(message, key); return; }
+  if (state.remoteRuns.has(key)) {
+    toast("该会话正在其他页面生成，请等它结束或点「停止」", "bad");
+    return;
+  }
+  if (visible) closeInlineMenu();
+
+  const attachments = options.attachments
+    ? options.attachments.slice()
+    : (visible ? state.attachments.slice() : []);
+  if (visible) {
+    if (!options.attachments) {
+      state.attachments = [];
+      renderAttachments();
+    }
+    if (!options.resend) addMessage("user", message);
+    if (state.messages.filter((item) => item.role === "user").length === 1) {
+      setStageTitle(sessionTitleFrom([{ role: "user", content: message }]));
+    }
+    resetRunPanels();
+    // 轨迹不清空：它是这段对话的时间线，每轮清空就断片了。
+    // 轮次边界由 turn_start 写下的「开始本轮」标记，切会话时才清。
+    resetIntent();
+  }
+
+  const acceptance = visible ? readAcceptance() : [];
+  const verify = visible && $("verifyToggle").checked && acceptance.length > 0;
 
   const tools = document.createElement("div");
   tools.className = "tools";
-
-  const body = document.createElement("div");
-  body.className = "body streaming";
-  const textNode = document.createElement("span");
-  const caret = document.createElement("span");
-  caret.className = "caret";
-  body.append(textNode, caret);
-
-  const actions = document.createElement("div");
-  actions.className = "msg-actions";
-
-  wrap.append(meta, tools, body, actions);
-  thread().appendChild(wrap);
-  syncThreadEmpty();
-  scrollDown(true);
+  const run = {
+    key,
+    project: projectId,
+    session: sessionId,
+    prompt: message,
+    attachments,
+    raw: "",
+    reasoningRaw: "",
+    reasoningStartedAt: 0,
+    tools,
+    actions: null,
+    record: null,
+    wrap: null,
+    body: null,
+    textNode: null,
+    status: null,
+    caret: null,
+    done: false,
+    failed: false,
+    // rejected：请求根本没被服务端接受（网络断开、4xx/5xx），服务端一行都没落盘。
+    // 这种情况下「继续生成」是句胡话——没有「刚才的输出」可接，只有原样重发才对。
+    rejected: false,
+    truncated: false,
+    controller: new AbortController(),
+  };
+  state.runs.set(key, run);
+  renderProjects();
+  if (visible) {
+    mountRunBubble(run);
+    syncBusyState();
+  }
+  if (visible) state.perf = { ttft: 0, tps: 0, startedAt: performance.now() };
 
   let raw = "";
-  let aborted = false;
-  let failed = false;
-  let reasoningStarted = 0;
   const registry = new Map();
   const approvals = new Map();
   const context = {
     tools,
     registry,
     approvals,
+    run,
+    visible: () => runVisible(run),
     append(delta) {
-      if (!state.perf.ttft) setPerf({ ttft: performance.now() - state.perf.startedAt });
+      if (!delta) return;
+      if (visible && !state.perf.ttft) setPerf({ ttft: performance.now() - state.perf.startedAt });
       raw += delta;
-      textNode.textContent = raw;
-      if (status) status.remove();
+      run.raw = raw;
+      if (!runVisible(run)) return;
+      const wrap = mountRunBubble(run);
+      if (!wrap) return;
+      run.textNode.textContent = raw;
+      if (run.status) run.status.remove();
       scrollDown();
     },
     reasoning(delta) {
       if (!delta) return;
-      if (!reasoningStarted) {
-        reasoningStarted = performance.now();
+      run.reasoningRaw += delta;
+      if (!runVisible(run)) return;
+      if (!run.reasoningStartedAt) {
+        run.reasoningStartedAt = performance.now();
         logTrail("reasoning", "开始思考");
       }
+      const wrap = mountRunBubble(run);
+      if (!wrap) return;
       const box = ensureReasoning(wrap);
-      const target = box.querySelector(".reasoning-body");
-      target.textContent += delta;
-      if (status) status.textContent = "思考中…";
+      box.querySelector(".reasoning-body").textContent = run.reasoningRaw;
+      if (run.status) run.status.textContent = "思考中…";
       scrollDown();
     },
   };
-
-  state.controller = new AbortController();
-  state.perf = { ttft: 0, tps: 0, startedAt: performance.now() };
 
   try {
     const response = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        project: state.project,
+        project: projectId,
         text: message,
-        session: state.session,
+        session: sessionId,
         skill: state.skill,
         acceptance,
         verify,
@@ -810,9 +1070,16 @@ async function send(text) {
         web: state.web,
         attachments,
       }),
-      signal: state.controller.signal,
+      signal: run.controller.signal,
     });
-    if (!response.ok || !response.body) throw new Error("HTTP " + response.status);
+    if (!response.ok || !response.body) {
+      let detail = "";
+      try {
+        const data = await response.json();
+        detail = data.error || "";
+      } catch (error) { /* 非 JSON 错误页 */ }
+      throw new Error(detail || ("HTTP " + response.status));
+    }
 
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
@@ -838,74 +1105,44 @@ async function send(text) {
     }
   } catch (error) {
     if (error.name === "AbortError") {
-      aborted = true;
+      run.aborted = true;
     } else {
-      failed = true;
+      run.failed = true;
+      run.rejected = true;
       const box = document.createElement("div");
       box.className = "error-box";
       box.textContent = "请求失败：" + error.message;
       tools.appendChild(box);
-      logTrail("error", "请求失败：" + error.message);
+      if (runVisible(run)) logTrail("error", "请求失败：" + error.message);
     }
   } finally {
-    caret.remove();
-    body.classList.remove("streaming");
-    body.classList.add("prose");
-    if (status) status.remove();
-    state.pending.clear();
-
-    const reasoningBox = wrap.querySelector(".reasoning");
-    if (reasoningBox && reasoningStarted) {
-      const seconds = (performance.now() - reasoningStarted) / 1000;
-      const label = reasoningBox.querySelector(".reasoning-time");
-      if (label) label.textContent = `已思考 ${seconds.toFixed(1)} 秒`;
+    finalizeRun(run, Boolean(run.aborted), Boolean(run.failed));
+    // 流结束时还没答复的审批（停止 / 断流）：卡片要收口成「已取消」，
+    // 不能留在界面上当一张点不动的僵尸卡。只动这一轮自己的卡片。
+    for (const [id, card] of approvals) {
+      if (state.pending.has(id)) markApproval(card, false, "cancelled");
     }
-
-    if (raw) {
-      body.innerHTML = renderMarkdown(raw);
-      if (aborted) {
-        const flag = document.createElement("span");
-        flag.className = "stopped";
-        flag.textContent = "已停止生成";
-        body.appendChild(flag);
-      }
-    } else if (aborted) {
-      body.innerHTML = `<span class="stopped">已停止生成</span>`;
-    } else {
-      body.innerHTML = `<span style="color:var(--ink-4)">（本轮没有文本输出）</span>`;
-    }
-
-    record.content = raw;
-    record.raw = raw;
-    wrap.dataset.raw = raw;
-    fillMessageActions(actions, record);
-    if (aborted || failed) {
-      actions.appendChild(actionButton("继续生成", "从中断处继续", () => {
-        send("继续刚才中断的输出，从停下的地方接着写，不要重复已经写过的内容。");
-      }));
-    }
-
-    state.busy = false;
-    state.controller = null;
-    setBusy(false);
-    scrollDown();
+    state.runs.delete(key);
+    if (runVisible(run)) syncBusyState();
     loadHistory();
-    await syncMessageIndexes();
-    flushQueue();
+    if (runVisible(run)) await syncMessageIndexes();
+    flushQueue(key);
   }
 }
 
 async function stop() {
-  if (state.controller) state.controller.abort();
-  if (state.session) {
+  const run = activeRun();
+  const sessionId = state.session;
+  if (run) run.controller.abort();
+  if (sessionId) {
     try {
-      await apiPost("/api/cancel", { session: state.session });
+      await apiPost("/api/cancel", { session: sessionId, project: state.project });
     } catch (error) { /* 后端没在跑也没关系 */ }
   }
-  if (state.remoteRun) {
-    state.remoteRun = false;
-    state.busy = false;
-    setBusy(false);
+  const key = runKey();
+  if (state.remoteRuns.has(key)) {
+    state.remoteRuns.delete(key);
+    syncBusyState();
   }
 }
 

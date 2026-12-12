@@ -19,6 +19,7 @@ zgent-test/
 /distribution
 *.pem
 *.key
+.keys/
 id_rsa
 id_ed25519
 account.json

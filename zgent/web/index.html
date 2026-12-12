@@ -13,12 +13,12 @@
 <link rel="stylesheet" href="/workbench.css">
 </head>
 <body>
-<div class="app" id="app" data-bench="closed" data-empty="true" data-workspace="none">
+<div class="app" id="app" data-boot="loading" data-bench="closed" data-empty="true" data-workspace="none">
 
   <aside class="rail" id="rail">
     <div class="rail-top">
       <a class="rail-logo" href="/" title="Zgent">
-        <span class="mark" aria-hidden="true">Z</span>
+        <img class="mark" src="/icon.svg" alt="" width="30" height="30">
       </a>
       <button class="rail-icon" id="railCollapse" type="button" title="收起 / 展开侧栏" aria-label="收起或展开侧栏">
         <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2"></rect><path d="M6.2 3v10"></path></svg>
@@ -55,6 +55,10 @@
         </button>
       </div>
       <input class="history-search" id="historySearch" type="search" placeholder="搜索会话…" aria-label="搜索会话">
+      <!-- 首屏占位：bootstrap 回来之前左栏是空的，会先闪一屏「什么都没有」 -->
+      <div class="rail-skeleton" id="railSkeleton" aria-hidden="true">
+        <span></span><span></span><span></span>
+      </div>
       <div class="project-list" id="projectList"></div>
     </div>
 
@@ -109,11 +113,39 @@
 
     <div class="stage-main">
     <section class="chat" id="chatView">
+      <!-- 首屏（对话为空时）的粒子背景；有消息后由 CSS 淡出 -->
+      <canvas class="chat-particles" id="chatParticles" aria-hidden="true"></canvas>
       <div class="workspace-welcome" id="workspaceWelcome" hidden>
         <div class="welcome-card">
-          <div class="welcome-mark" aria-hidden="true">Z</div>
-          <h1>选择一个工作文件夹</h1>
-          <p>Agent 会在这个文件夹里读写文件、执行命令，并保留独立的会话记录。</p>
+          <img class="welcome-mark" src="/icon.svg" alt="" width="52" height="52">
+          <h1>三步开始使用 Zgent</h1>
+          <p>先选一个工作文件夹，Agent 会在这里读写文件、执行命令。</p>
+          <ol class="welcome-steps" aria-label="上手步骤">
+            <li class="welcome-step is-current" data-step="workspace">
+              <span class="welcome-step-index">1</span>
+              <span class="welcome-step-body">
+                <b>选择工作区</b>
+                <em>决定 Agent 能读写哪些文件</em>
+              </span>
+              <span class="welcome-step-state" id="welcomeWorkspaceState">当前</span>
+            </li>
+            <li class="welcome-step" data-step="model">
+              <span class="welcome-step-index">2</span>
+              <span class="welcome-step-body">
+                <b>配置模型</b>
+                <em>接入任意 OpenAI 兼容服务</em>
+              </span>
+              <button class="welcome-step-action" id="welcomeModel" type="button">去配置</button>
+            </li>
+            <li class="welcome-step" data-step="chat">
+              <span class="welcome-step-index">3</span>
+              <span class="welcome-step-body">
+                <b>发送第一条消息</b>
+                <em>描述目标，剩下的交给 Agent</em>
+              </span>
+              <span class="welcome-step-state" id="welcomeChatState">待开始</span>
+            </li>
+          </ol>
           <button class="btn primary" id="welcomeChoose" type="button">选择文件夹</button>
           <p class="welcome-hint">也可以点左栏「工作区」右上角的 + 添加。</p>
         </div>
@@ -127,9 +159,7 @@
 
       <div class="composer-wrap">
         <div class="hero" id="hero">
-          <div class="hero-mark" aria-hidden="true">
-            <svg viewBox="0 0 48 48"><defs><linearGradient id="zg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6f8cff"/><stop offset="1" stop-color="#3056d3"/></linearGradient></defs><circle cx="24" cy="24" r="22" fill="url(#zg)"></circle><path d="M16 17h16l-11 14h11" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"></path></svg>
-          </div>
+          <img class="hero-mark" src="/icon.svg" alt="" width="60" height="60">
           <h1 id="heroTitle">今天的目标，就交给我吧</h1>
           <p id="heroSub">拆计划、调工具、在选定工作文件夹里动手，交付前逐条验收。</p>
         </div>
@@ -251,6 +281,9 @@
               <input type="checkbox" id="verifyToggle">
               <span>启用独立验收模型（额外一次无工具调用，判定不通过会触发有界修复）</span>
             </label>
+            <p class="accept-hint" id="acceptHint" hidden>
+              未启用独立验收：这些标准只会写进提示词，验收页不会出现逐条判定。勾选上方选项后，下一轮才会逐条核对。
+            </p>
           </div>
         </form>
 
@@ -316,19 +349,19 @@
   <aside class="bench" id="bench" aria-label="工作台面板">
     <div class="bench-resizer" id="benchResizer" role="separator" aria-orientation="vertical" aria-label="调整工作台宽度" tabindex="0" title="拖动调整宽度，双击复位"></div>
     <header class="bench-head">
-      <div class="bench-tabs" role="tablist">
-        <button type="button" role="tab" data-tab="intent" aria-selected="true">意图</button>
-        <button type="button" role="tab" data-tab="plan" aria-selected="false">计划</button>
-        <button type="button" role="tab" data-tab="tools" aria-selected="false">工具</button>
-        <button type="button" role="tab" data-tab="files" aria-selected="false">文件</button>
-        <button type="button" role="tab" data-tab="checks" aria-selected="false">验收</button>
-        <button type="button" role="tab" data-tab="trail" aria-selected="false">轨迹</button>
+      <div class="bench-tabs" role="tablist" aria-label="工作台">
+        <button type="button" role="tab" id="tab-intent" aria-controls="pane-intent" aria-selected="true" tabindex="0" data-tab="intent">意图</button>
+        <button type="button" role="tab" id="tab-plan" aria-controls="pane-plan" aria-selected="false" tabindex="-1" data-tab="plan">计划</button>
+        <button type="button" role="tab" id="tab-tools" aria-controls="pane-tools" aria-selected="false" tabindex="-1" data-tab="tools">工具</button>
+        <button type="button" role="tab" id="tab-files" aria-controls="pane-files" aria-selected="false" tabindex="-1" data-tab="files">文件</button>
+        <button type="button" role="tab" id="tab-checks" aria-controls="pane-checks" aria-selected="false" tabindex="-1" data-tab="checks">验收</button>
+        <button type="button" role="tab" id="tab-trail" aria-controls="pane-trail" aria-selected="false" tabindex="-1" data-tab="trail">轨迹</button>
       </div>
       <button class="bench-close" id="benchClose" type="button" aria-label="收起面板" title="收起面板"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"></path></svg></button>
     </header>
 
     <div class="bench-body">
-      <section class="bench-pane" data-pane="intent">
+      <section class="bench-pane" id="pane-intent" role="tabpanel" aria-labelledby="tab-intent" tabindex="0" data-pane="intent">
         <div class="pane-head">
           <span class="pane-title">意图读数</span>
           <span class="pane-meta" id="intentMeta">待输入</span>
@@ -363,7 +396,7 @@
         <p class="intent-note" id="intentNote" hidden></p>
       </section>
 
-      <section class="bench-pane" data-pane="plan" hidden>
+      <section class="bench-pane" id="pane-plan" role="tabpanel" aria-labelledby="tab-plan" tabindex="0" data-pane="plan" hidden>
         <div class="pane-head">
           <span class="pane-title">任务计划</span>
           <span class="pane-meta" id="planMeta">—</span>
@@ -375,7 +408,7 @@
         </div>
       </section>
 
-      <section class="bench-pane" data-pane="tools" hidden>
+      <section class="bench-pane" id="pane-tools" role="tabpanel" aria-labelledby="tab-tools" tabindex="0" data-pane="tools" hidden>
         <div class="pane-head">
           <span class="pane-title">本轮调用</span>
           <span class="pane-meta" id="toolMeta">0 次</span>
@@ -388,7 +421,7 @@
         <div class="catalog" id="catalog"></div>
       </section>
 
-      <section class="bench-pane" data-pane="files" hidden>
+      <section class="bench-pane" id="pane-files" role="tabpanel" aria-labelledby="tab-files" tabindex="0" data-pane="files" hidden>
         <div class="pane-head">
           <span class="pane-title">工作区</span>
           <span class="pane-meta" id="filesMeta"></span>
@@ -399,18 +432,18 @@
         <div class="file-tree" id="fileTree"></div>
       </section>
 
-      <section class="bench-pane" data-pane="checks" hidden>
+      <section class="bench-pane" id="pane-checks" role="tabpanel" aria-labelledby="tab-checks" tabindex="0" data-pane="checks" hidden>
         <div class="pane-head">
           <span class="pane-title">验收结果</span>
           <span class="pane-meta" id="checksMeta">—</span>
         </div>
         <div class="check-list" id="checkList"></div>
         <div class="pane-empty" id="checksEmpty">
-          本轮还没有触发验收。在输入框下方设置验收标准，或启用独立验收模型后，这里会列出每一项的判定依据。
+          本轮还没有触发验收。需要同时填写验收标准并勾选「启用独立验收模型」；只填标准时它仅作为提示词约束，不会生成逐条判定。
         </div>
       </section>
 
-      <section class="bench-pane" data-pane="trail" hidden>
+      <section class="bench-pane" id="pane-trail" role="tabpanel" aria-labelledby="tab-trail" tabindex="0" data-pane="trail" hidden>
         <div class="pane-head">
           <span class="pane-title">本轮轨迹</span>
           <span class="pane-meta" id="trailMeta">0 条</span>
@@ -422,33 +455,66 @@
       </section>
     </div>
   </aside>
+
+  <!-- 窄屏下工作台是浮层，需要一层遮罩挡住下面的对话区；宽屏时由 CSS 隐藏 -->
+  <div class="bench-scrim" id="benchScrim" aria-hidden="true"></div>
 </div>
 
 <div class="auth-gate" id="authGate" hidden>
-  <div class="auth-card" role="dialog" aria-modal="true" aria-labelledby="authTitle">
-    <div class="auth-brand"><span class="mark" aria-hidden="true">Z</span><span>Zgent</span></div>
-    <h1 id="authTitle">登录 Zgent</h1>
-    <p class="auth-sub" id="authSub">使用本机账户继续。</p>
-    <form id="authForm" novalidate>
-      <label class="auth-field">
-        <span>邮箱</span>
-        <input id="authEmail" type="email" autocomplete="username" placeholder="you@example.com" required>
-      </label>
-      <label class="auth-field">
-        <span>密码</span>
-        <input id="authPassword" type="password" autocomplete="current-password" placeholder="至少 8 位" required minlength="8">
-      </label>
-      <label class="auth-field" id="authConfirmRow" hidden>
-        <span>确认密码</span>
-        <input id="authConfirm" type="password" autocomplete="new-password" placeholder="再输入一次" minlength="8">
-      </label>
-      <p class="auth-error" id="authError" hidden></p>
-      <button class="btn primary auth-submit" id="authSubmit" type="submit">登录</button>
-    </form>
-    <p class="auth-foot">
-      <span id="authFootText">账户只保存在这台电脑上，不会上传。</span><br>
-      <button class="auth-reset" id="authReset" type="button" hidden>忘记密码？重置本地账户</button>
-    </p>
+  <div class="auth-shell" id="authShell" data-mode="login">
+    <aside class="auth-intro" id="authIntro">
+      <div class="auth-intro-top">
+        <img class="mark" src="/icon.svg" alt="" width="40" height="40">
+        <div class="auth-intro-brand">
+          <strong>Zgent</strong>
+          <span>本地工程 Agent</span>
+        </div>
+      </div>
+      <h2>把任务交给<br>懂你工程的 Agent</h2>
+      <ul class="auth-points">
+        <li>
+          <span class="auth-point-icon" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2.5 4.8h4l1.4 1.9h5.6v6.8h-11z"/></svg></span>
+          <span class="auth-point-body"><b>本地运行</b><em>文件读写与命令执行都在这台电脑上</em></span>
+        </li>
+        <li>
+          <span class="auth-point-icon" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M8 2.2 13 4.3v3.6c0 3-2 5.1-5 6-3-.9-5-3-5-6V4.3z"/><path d="M5.9 8.1 7.4 9.6 10.4 6.5"/></svg></span>
+          <span class="auth-point-body"><b>数据不出本机</b><em>账户、会话与工作区文件只存在本地</em></span>
+        </li>
+        <li>
+          <span class="auth-point-icon" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M3 5.5h10M3 10.5h10M6 3v10M10 3v10"/></svg></span>
+          <span class="auth-point-body"><b>模型自由接入</b><em>兼容任意 OpenAI 接口，随时切换</em></span>
+        </li>
+      </ul>
+      <p class="auth-intro-foot">无需云端账号，创建本地账户即可开始。</p>
+    </aside>
+    <div class="auth-card" role="dialog" aria-modal="true" aria-labelledby="authTitle">
+      <div class="auth-brand"><img class="mark" src="/icon.svg" alt="" width="32" height="32"><span>Zgent</span></div>
+      <h1 id="authTitle">登录 Zgent</h1>
+      <p class="auth-sub" id="authSub">使用本机账户继续。</p>
+      <form id="authForm" novalidate>
+        <label class="auth-field">
+          <span>邮箱</span>
+          <input id="authEmail" type="email" autocomplete="username" placeholder="you@example.com" required>
+        </label>
+        <label class="auth-field">
+          <span>密码</span>
+          <input id="authPassword" type="password" autocomplete="current-password" placeholder="至少 8 位" required minlength="8">
+        </label>
+        <label class="auth-field" id="authConfirmRow" hidden>
+          <span>确认密码</span>
+          <input id="authConfirm" type="password" autocomplete="new-password" placeholder="再输入一次" minlength="8">
+        </label>
+        <p class="auth-error" id="authError" hidden></p>
+        <button class="btn primary auth-submit" id="authSubmit" type="submit">登录</button>
+      </form>
+      <p class="auth-foot">
+        <span id="authFootText">账户只保存在这台电脑上，不会上传。</span>
+      </p>
+      <div class="auth-reset-row" id="authResetRow" hidden>
+        <span>本机已有账户。首次使用或换人使用？</span>
+        <button class="auth-reset" id="authReset" type="button">重置本地账户并重新创建</button>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -528,10 +594,23 @@
 
 <div class="toast-host" id="toastHost" aria-live="polite"></div>
 
+<!-- 开场动画：纯装饰层，引 /icon.svg 跟随当前图标，不硬编码图形路径 -->
+<div class="intro" id="intro" hidden aria-hidden="true">
+  <div class="intro-body">
+    <span class="intro-halo" aria-hidden="true"></span>
+    <img class="intro-mark" src="/icon.svg" alt="" width="96" height="96">
+    <p class="intro-over" id="introOver" hidden></p>
+    <p class="intro-title" id="introTitle"></p>
+    <p class="intro-sub" id="introSub" hidden></p>
+  </div>
+  <p class="intro-skip">点击任意处跳过</p>
+</div>
+
 <script src="/app-core.js"></script>
 <script src="/app-rail.js"></script>
 <script src="/app-composer.js"></script>
 <script src="/app-bench.js"></script>
+<script src="/app-intro.js"></script>
 <script src="/app-boot.js"></script>
 <script>if("serviceWorker" in navigator){addEventListener("load",()=>navigator.serviceWorker.register("/sw.js").catch(()=>{}));}</script>
 </body>

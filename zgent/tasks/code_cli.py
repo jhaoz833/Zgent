@@ -15,7 +15,7 @@ from ..profile import (
     record_clarification,
     record_spec_confirmed,
 )
-from ..providers.openai_compat import OpenAICompatProvider
+from ..providers import build_provider
 from ..workspace import Workspace, create_snapshot
 from ..tools.base import ToolRegistry
 from .code import CodeTemplate
@@ -364,13 +364,7 @@ def main(argv: list[str] | None = None) -> int:
         provider = CodeScriptedProvider()
         model_label = "scripted（离线）"
     else:
-        provider = OpenAICompatProvider(
-            config.base_url,
-            config.api_key,
-            config.model,
-            config.temperature,
-            max_tokens=args.max_tokens,
-        )
+        provider = build_provider(config, max_tokens=args.max_tokens)
         model_label = config.model
 
     template = CodeTemplate(workspace)

@@ -332,7 +332,8 @@
   display: flex; flex-direction: column; gap: 0;
   min-height: 180px; max-height: 56vh;
   overflow-y: auto;
-  padding: 3px;
+  /* 5px 而非 3px：滚动容器会裁掉溢出，行内按钮的焦点环要留够 4px */
+  padding: 5px;
   border-radius: var(--r-2);
   background: var(--surface-1);
   box-shadow: inset 0 0 0 1px var(--line-1);
@@ -766,6 +767,17 @@
   font-size: 11px; line-height: 1.6; color: var(--ink-3);
 }
 .accept-check input { margin-top: 2px; accent-color: var(--accent); }
+.accept-hint {
+  margin: 0;
+  padding: 7px 9px;
+  border-radius: var(--r-2);
+  background: var(--amber-soft);
+  box-shadow: inset 0 0 0 1px var(--amber-line);
+  color: var(--amber);
+  font-size: 10.5px;
+  line-height: 1.6;
+}
+.accept-hint[hidden] { display: none; }
 
 /* ------------------------------------------------------------------ 模型 */
 .model-switch { position: relative; min-width: 0; }
@@ -825,7 +837,7 @@
   box-shadow: inset 0 0 0 1px var(--line-1);
 }
 .mm-search input:focus { box-shadow: inset 0 0 0 1.5px var(--accent-line); }
-.mm-list { max-height: 320px; min-height: 0; overflow-y: auto; padding: 2px 4px 6px; }
+.mm-list { max-height: 320px; min-height: 0; overflow-y: auto; padding: 2px 6px 6px; }
 .mm-group {
   display: flex; align-items: center; gap: 8px;
   margin: 12px 0 4px; padding: 0 7px;
@@ -887,6 +899,10 @@
 .mm-foot #mmStatus { color: var(--ink-3); }
 .mm-foot a { color: var(--accent); font-size: 11px; }
 .mm-foot a:hover { text-decoration: underline; }
+
+/* tabpanel 本身可聚焦（ARIA 推荐做法），焦点环画在面板内侧，
+   否则一圈描边会贴到面板外沿、和圆角对不上。 */
+.bench-pane:focus-visible { outline-offset: -2px; }
 
 /* -------------------------------------------------------------- responsive */
 @media (max-width: 1180px) {

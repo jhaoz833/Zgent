@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Any, AsyncIterator
 
@@ -150,6 +151,7 @@ class Agent:
         intent_analyzer: LLMIntentAnalyzer | None = None,
         intent_thread: str = "",
         intent_turns: int = 0,
+        steer_inbox: asyncio.Queue[str] | None = None,
     ) -> None:
         self.provider = provider
         self.tools = tools
@@ -189,6 +191,11 @@ class Agent:
         # 单轮意图每轮都变，主线才是「这段对话在干什么」。
         self.intent_thread = intent_thread
         self.intent_turns = max(0, int(intent_turns))
+        # 本轮已经展示给用户的主线：插话读数沿用同一条，不从零重算。
+        self._current_thread = intent_thread
+        # 运行中插话：由 server 在独立 HTTP 线程投递，Agent 在 step 边界取走。
+        # 只有 step 边界是协议安全的注入点——此时上一批 tool 结果已经落盘。
+        self.steer_inbox = steer_inbox
 
     async def run(self, user_input: str, spec: RunSpec | None = None) -> AsyncIterator[Event]:
         spec = spec or RunSpec(
@@ -262,6 +269,7 @@ class Agent:
         # 必然等到主循环生成完才轮到自己，于是每轮都撞超时、永远退回规则版。
         # 串行虽然多等一次短调用，但至少是真能跑通的。
         self._intent_fallback = self._with_thread(self._rule_reading(user_input))
+        self._current_thread = self._intent_fallback.thread
         yield Event(
             "intent",
             {
@@ -284,10 +292,9 @@ class Agent:
                 # 它会按代码任务模板去要验证命令，而模型版可能觉得这是「了解现状」。
                 # 两个判断不一致时把规则版的追问接上去，得到的就是一条与用户
                 # 所问毫不相干的建议——模型版没给 ask 就干脆不显示这一块。
-                yield Event(
-                    "intent",
-                    {"status": "ready", "reading": self._with_thread(reading).to_dict()},
-                )
+                reading = self._with_thread(reading)
+                self._current_thread = reading.thread
+                yield Event("intent", {"status": "ready", "reading": reading.to_dict()})
 
         verifier = self._verifier(spec)
         verification_ran = verifier is not None
@@ -303,6 +310,12 @@ class Agent:
             if time.monotonic() > deadline:
                 yield Event("notice", {"message": f"已达到单轮时间上限 {spec.max_seconds:.0f}s。"})
                 break
+            # 运行中引导：在 step 边界注入。此时上一批 assistant tool_calls
+            # 与 tool 结果都已落盘，user 消息不会插进工具配对中间。
+            steer = self._drain_steer()
+            if steer:
+                for event in self._steer_events(steer):
+                    yield event
             steps += 1
             schemas = self._tool_schemas(spec.allowed_tools, run_mode)
 
@@ -328,6 +341,7 @@ class Agent:
                     yield Event("context_compacted", fit.to_dict())
 
                 reported_usage: dict[str, int] | None = None
+                reported_finish: str | None = None
                 try:
                     async for chunk in self.provider.stream(messages, schemas):
                         if chunk.reasoning:
@@ -337,6 +351,8 @@ class Agent:
                             yield Event("text_delta", {"text": chunk.text})
                         if chunk.tool_calls:
                             tool_calls = chunk.tool_calls
+                        if chunk.finish_reason:
+                            reported_finish = chunk.finish_reason
                         if chunk.usage:
                             reported_usage = chunk.usage
                     # 服务没回报用量时按本地估算补上，用量不能因为服务沉默而消失。
@@ -350,6 +366,17 @@ class Agent:
                         "context_tokens": fit.kept_tokens + estimate_tokens(system_prompt),
                         "context_budget": self.context_budget.max_tokens,
                     })
+                    # 本地小模型的两种常见「看起来像中断」的结束方式：
+                    # 长度上限截断、服务中途断开。明确告诉前端当前内容已保留，
+                    # 并给出「继续生成」入口，而不是静默停住。
+                    if reported_finish in {"length", "max_tokens"}:
+                        yield Event("notice", {"message": "模型输出达到长度上限，已保留当前内容。"})
+                        if not tool_calls:
+                            yield Event("run_truncated", {"reason": reported_finish})
+                    elif reported_finish == "disconnected":
+                        yield Event("notice", {"message": "模型服务中途断开，已保留已生成的内容。"})
+                        if not tool_calls:
+                            yield Event("run_truncated", {"reason": "disconnected"})
                     break
                 except ProviderError as exc:
                     # 上下文装不下时先压缩再重试一次，比直接失败有用得多。
@@ -375,6 +402,13 @@ class Agent:
             )
 
             if not tool_calls:
+                # 插话可能正好落在终稿的流式输出期间：先收进来再跑一步。
+                # 否则 run 马上结束，这条引导会被静默丢掉。
+                late = self._drain_steer()
+                if late:
+                    for event in self._steer_events(late):
+                        yield event
+                    continue
                 final_text = "".join(text_parts).strip()
                 if verifier is None:
                     break
@@ -452,6 +486,16 @@ class Agent:
         else:
             yield Event("notice", {"message": f"已达到单轮最大步数 {max_steps}，先停在这里。"})
 
+        # 循环结束后才到的插话：本轮已经没有模型步可注入，但仍然落盘，
+        # 让下一轮能看到；明确告诉用户「未在本轮生效」，不谎报已生效。
+        leftover = self._drain_steer()
+        if leftover:
+            self.session.append(Message(role="user", content=f"[运行中插话]\n{leftover}"))
+            yield Event(
+                "notice",
+                {"message": "任务已结束，引导未在本轮生效，已保留到下一轮上下文。"},
+            )
+
         if self.memory and verified and final_text:
             self.memory.add(
                 self.session.id,
@@ -474,6 +518,43 @@ class Agent:
     def _rule_reading(self, goal: str) -> IntentReading:
         """规则版读数：零延迟零成本，任何情况下都先有它兜底。"""
         return reading_from_state(analyze_intent(goal))
+
+    def _drain_steer(self) -> str:
+        """取出运行中插话；多条合并成一段，避免一步塞进多条 user 消息。"""
+        inbox = self.steer_inbox
+        if inbox is None or inbox.empty():
+            return ""
+        texts: list[str] = []
+        while not inbox.empty():
+            try:
+                text = str(inbox.get_nowait()).strip()
+            except asyncio.QueueEmpty:
+                break
+            if text:
+                texts.append(text)
+        return "\n".join(texts)
+
+    def _steer_events(self, text: str) -> list[Event]:
+        """插话生效：先以 user 消息落盘（下一步模型可见），再更新本轮意图读数。
+
+        意图只做零成本的规则版局部更新：运行中再调一次模型会和主循环抢
+        同一个推理通道，反而拖慢插话生效；主线（thread）保持不动，
+        等下一轮的模型版分析自然校准。
+        """
+        self.session.append(Message(role="user", content=f"[运行中插话]\n{text}"))
+        reading = self._rule_reading(text)
+        reading.summary = f"运行中引导：{text[:120]}"
+        reading.dimensions = []
+        reading.ambiguities = []
+        reading.clarify = ""
+        reading.clarify_reason = ""
+        reading.options = []
+        reading.thread = self._current_thread or self.intent_thread
+        reading.thread_turns = self.intent_turns + 1
+        return [
+            Event("steer_applied", {"text": text}),
+            Event("intent", {"status": "steer", "reading": reading.to_dict()}),
+        ]
 
     def _with_thread(self, reading: IntentReading) -> IntentReading:
         """把会话主线补到读数上。

@@ -1,4 +1,113 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect x="2" y="2" width="60" height="60" rx="15" fill="#3b6ef6"/>
-  <path d="M18 20h28v7L29 43h17v7H18v-7l17-16H18z" fill="#fff"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" role="img" aria-label="Zgent">
+  <defs>
+    <linearGradient id="zg-sky" x1="6" y1="2" x2="58" y2="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#342a86"/>
+      <stop offset=".46" stop-color="#201b60"/>
+      <stop offset="1" stop-color="#0c0a28"/>
+    </linearGradient>
+    <radialGradient id="zg-violet" cx="49" cy="10" r="34" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#9d6bff" stop-opacity=".5"/>
+      <stop offset=".55" stop-color="#6a4bd8" stop-opacity=".16"/>
+      <stop offset="1" stop-color="#6a4bd8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="zg-blue" cx="12" cy="56" r="32" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3f8cff" stop-opacity=".46"/>
+      <stop offset=".6" stop-color="#2f6fe0" stop-opacity=".12"/>
+      <stop offset="1" stop-color="#2f6fe0" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="zg-charge" cx="32" cy="32" r="27" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#8fb6ff" stop-opacity=".3"/>
+      <stop offset=".55" stop-color="#5b7de2" stop-opacity=".1"/>
+      <stop offset="1" stop-color="#5b7de2" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="zg-vignette" cx="32" cy="30" r="40" gradientUnits="userSpaceOnUse">
+      <stop offset=".45" stop-color="#05041a" stop-opacity="0"/>
+      <stop offset="1" stop-color="#05041a" stop-opacity=".55"/>
+    </radialGradient>
+    <linearGradient id="zg-silk" x1="14" y1="12" x2="50" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset=".55" stop-color="#f3f8ff"/>
+      <stop offset="1" stop-color="#bcd4ff"/>
+    </linearGradient>
+    <linearGradient id="zg-rim" x1="32" y1="0" x2="32" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#fff" stop-opacity=".34"/>
+      <stop offset=".4" stop-color="#fff" stop-opacity=".05"/>
+      <stop offset="1" stop-color="#fff" stop-opacity=".13"/>
+    </linearGradient>
+    <clipPath id="zg-clip">
+      <rect width="64" height="64" rx="15"/>
+    </clipPath>
+    <filter id="zg-glow" x="-45%" y="-45%" width="190%" height="190%">
+      <feGaussianBlur stdDeviation="2.4"/>
+    </filter>
+  </defs>
+
+  <!-- 深空蓝紫底：斜向渐变 + 双色星云 + 中心微光 + 暗角 -->
+  <g clip-path="url(#zg-clip)">
+    <rect width="64" height="64" fill="url(#zg-sky)"/>
+    <rect width="64" height="64" fill="url(#zg-violet)"/>
+    <rect width="64" height="64" fill="url(#zg-blue)"/>
+    <rect width="64" height="64" fill="url(#zg-charge)"/>
+    <rect width="64" height="64" fill="url(#zg-vignette)"/>
+
+    <!-- 星点：贴着边缘，给中间的飘带留出干净的呼吸区 -->
+    <g fill="#fff">
+      <circle cx="10.5" cy="12.5" r=".55" opacity=".6"/>
+      <circle cx="18" cy="8" r=".38" opacity=".4"/>
+      <circle cx="27" cy="11.5" r=".3" opacity=".35"/>
+      <circle cx="53.5" cy="8.5" r=".5" opacity=".55"/>
+      <circle cx="57.5" cy="18.5" r=".36" opacity=".4"/>
+      <circle cx="7" cy="26" r=".42" opacity=".4"/>
+      <circle cx="8.5" cy="44.5" r=".55" opacity=".5"/>
+      <circle cx="16" cy="54" r=".4" opacity=".45"/>
+      <circle cx="25.5" cy="57.5" r=".3" opacity=".35"/>
+      <circle cx="49.5" cy="55.5" r=".5" opacity=".5"/>
+      <circle cx="57.5" cy="42.5" r=".36" opacity=".4"/>
+      <path d="M56.5 9.6c.15 1.25.75 1.85 2 2-1.25.15-1.85.75-2 2-.15-1.25-.75-1.85-2-2 1.25-.15 1.85-.75 2-2Z" opacity=".78"/>
+      <path d="M12.8 40.6c.1.8.48 1.18 1.28 1.28-.8.1-1.18.48-1.28 1.28-.1-.8-.48-1.18-1.28-1.28.8-.1 1.18-.48 1.28-1.28Z" opacity=".55"/>
+    </g>
+
+    <!-- 飘带 Z：五根线走同一条 Z 骨架。
+         横笔起手散开、到转角收束成一个结；斜笔两端都被结捏住，中段留一点缝；
+         下横再从结散开，尾端放开。这就是一条被拧过两次的丝带。 -->
+    <g stroke-linecap="round">
+      <g opacity=".38" filter="url(#zg-glow)" stroke="#8fb0ff" stroke-width="4.25">
+        <path d="M16.9 9.74C28.67 9.37 39.9 9.01 51.73 10.57"/>
+        <path d="M50.29 10.76C36.53 23.25 23.69 35.91 11.01 49.5"/>
+        <path d="M12.14 48.58C23.85 46.29 35.09 45.93 46.86 45.56"/>
+        <path d="M16.96 11.67C28.73 11.3 39.96 10.94 51.76 11.53"/>
+        <path d="M50.96 11.45C37.47 24.21 24.63 36.87 11.68 50.18"/>
+        <path d="M12.17 49.55C23.91 48.21 35.15 47.85 46.92 47.48"/>
+        <path d="M17.02 13.59C28.79 13.22 40.03 12.86 51.79 12.49"/>
+        <path d="M51.64 12.13C38.42 25.17 25.58 37.83 12.36 50.87"/>
+        <path d="M12.21 50.51C23.98 50.14 35.21 49.78 46.98 49.41"/>
+        <path d="M17.08 15.52C28.85 15.15 40.09 14.79 51.83 13.45"/>
+        <path d="M52.32 12.82C39.37 26.13 26.53 38.79 13.04 51.55"/>
+        <path d="M12.24 51.47C24.04 52.06 35.27 51.7 47.04 51.33"/>
+        <path d="M17.14 17.44C28.91 17.07 40.15 16.71 51.86 14.42"/>
+        <path d="M52.99 13.5C40.31 27.09 27.47 39.75 13.71 52.24"/>
+        <path d="M12.27 52.43C24.1 53.99 35.33 53.63 47.1 53.26"/>
+      </g>
+      <g stroke="url(#zg-silk)" stroke-width="0.95">
+        <path d="M16.9 9.74C28.67 9.37 39.9 9.01 51.73 10.57"/>
+        <path d="M50.29 10.76C36.53 23.25 23.69 35.91 11.01 49.5"/>
+        <path d="M12.14 48.58C23.85 46.29 35.09 45.93 46.86 45.56"/>
+        <path d="M16.96 11.67C28.73 11.3 39.96 10.94 51.76 11.53"/>
+        <path d="M50.96 11.45C37.47 24.21 24.63 36.87 11.68 50.18"/>
+        <path d="M12.17 49.55C23.91 48.21 35.15 47.85 46.92 47.48"/>
+        <path d="M17.02 13.59C28.79 13.22 40.03 12.86 51.79 12.49"/>
+        <path d="M51.64 12.13C38.42 25.17 25.58 37.83 12.36 50.87"/>
+        <path d="M12.21 50.51C23.98 50.14 35.21 49.78 46.98 49.41"/>
+        <path d="M17.08 15.52C28.85 15.15 40.09 14.79 51.83 13.45"/>
+        <path d="M52.32 12.82C39.37 26.13 26.53 38.79 13.04 51.55"/>
+        <path d="M12.24 51.47C24.04 52.06 35.27 51.7 47.04 51.33"/>
+        <path d="M17.14 17.44C28.91 17.07 40.15 16.71 51.86 14.42"/>
+        <path d="M52.99 13.5C40.31 27.09 27.47 39.75 13.71 52.24"/>
+        <path d="M12.27 52.43C24.1 53.99 35.33 53.63 47.1 53.26"/>
+      </g>
+    </g>
+
+    <!-- 内圈高光，增加一点玻璃质感 -->
+    <rect x=".5" y=".5" width="63" height="63" rx="14.5" stroke="url(#zg-rim)"/>
+  </g>
 </svg>

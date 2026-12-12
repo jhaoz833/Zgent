@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 from ..config import Config, default_app_dir
-from ..providers.openai_compat import OpenAICompatProvider
+from ..providers import build_provider
 from ..tasks.code_scripted import CodeScriptedProvider, make_demo_repo
 from ..tasks.sandbox import SandboxUnavailable, resolve_sandbox
 from .dual import FIXTURES, audit_visible_repo, build_agent_repo, build_hidden_tests
@@ -150,13 +150,7 @@ def main(argv: list[str] | None = None) -> int:
         provider_label = "scripted（离线）"
         seeds = 1
     else:
-        provider = OpenAICompatProvider(
-            config.base_url,
-            config.api_key,
-            config.model,
-            config.temperature,
-            max_tokens=args.max_tokens,
-        )
+        provider = build_provider(config, max_tokens=args.max_tokens)
         if args.no_think:
             provider = NoThinkProvider(provider)
         provider_label = config.model + (" + no_think" if args.no_think else "")

@@ -1,7 +1,7 @@
 name: Release
 
-# 打 v* 标签即发布：构建 Windows 桌面版（带自检）+ 跨平台 sdist/wheel，
-# 统一挂到 GitHub Release 上。
+# 打 v* 标签即发布：构建 Windows 桌面版（带自检）→ 签名 latest.json →
+# 构建跨平台 sdist/wheel → 统一挂到 GitHub Release → 回下载实际资产验签。
 on:
   push:
     tags: ["v*"]
@@ -14,9 +14,15 @@ on:
 permissions:
   contents: write
 
+# 同一次发布不并发；连推两个标签时也避免互相覆盖 Release 资产。
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   desktop-windows:
     name: Windows 桌面版
+    if: github.event_name == 'push' || inputs.tag != ''
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -64,6 +70,9 @@ jobs:
           if (-not $manifest.url -or -not $manifest.sha256) {
             throw "latest.json 缺少 url 或 sha256"
           }
+          if ($manifest.schema -ne 2 -or -not $manifest.key_id) {
+            throw "latest.json 缺少 schema=2 或 key_id：先在本地运行 python scripts/gen_update_key.py --install-public 并提交 zgent/update_keys.py"
+          }
           Get-ChildItem release | Format-Table Name, Length
 
       - uses: actions/upload-artifact@v4
@@ -72,8 +81,85 @@ jobs:
           path: release/
           if-no-files-found: error
 
+  sign-manifest:
+    name: 签名更新清单
+    needs: [desktop-windows]
+    if: github.event_name == 'push' || inputs.tag != ''
+    runs-on: ubuntu-latest
+    # 把签名私钥口令放在这个 environment 的 secrets 里，便于限制谁能触发发布。
+    environment: release-signing
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: 安装签名依赖
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "cryptography>=42"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: zgent-desktop-windows
+          path: release
+
+      - name: 校验清单与标签、压缩包一致
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          python - <<'PY'
+          import hashlib, json, os, pathlib, sys
+
+          tag = "v" + os.environ["TAG"].strip().lstrip("v")
+          version = tag.lstrip("v")
+          release = pathlib.Path("release")
+          manifest_path = release / "latest.json"
+          if not manifest_path.is_file():
+              sys.exit("缺少 latest.json")
+          data = json.loads(manifest_path.read_text(encoding="utf-8"))
+          if str(data.get("version")) != version:
+              sys.exit(f"latest.json 版本 {data.get('version')} 与标签 {tag} 不一致")
+          if int(data.get("schema") or 0) != 2:
+              sys.exit("latest.json schema 不是 2")
+          if not str(data.get("key_id") or "").strip():
+              sys.exit("latest.json 缺少 key_id：先在本地运行 scripts/gen_update_key.py --install-public 并提交")
+          archive = release / f"Zgent-{version}-win-x64.zip"
+          if not archive.is_file():
+              sys.exit(f"缺少更新包 {archive.name}")
+          digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+          if digest.lower() != str(data.get("sha256") or "").lower():
+              sys.exit("latest.json 的 sha256 与实际 zip 不一致")
+          print("清单校验通过：", version, data["key_id"])
+          PY
+
+      - name: 写入签名私钥
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          UPDATE_SIGNING_KEY_PASSPHRASE: ${{ secrets.UPDATE_SIGNING_KEY_PASSPHRASE }}
+        run: |
+          if [ -z "$UPDATE_SIGNING_KEY" ] || [ -z "$UPDATE_SIGNING_KEY_PASSPHRASE" ]; then
+            echo "::error::缺少 UPDATE_SIGNING_KEY / UPDATE_SIGNING_KEY_PASSPHRASE，见 RELEASING.md「更新清单签名」"
+            exit 1
+          fi
+          mkdir -p .keys
+          printf '%s' "$UPDATE_SIGNING_KEY" | base64 -d > .keys/update-signing.pem
+          echo "ZGENT_UPDATE_KEY_PASSPHRASE=$UPDATE_SIGNING_KEY_PASSPHRASE" >> "$GITHUB_ENV"
+
+      - name: 签名并自检
+        run: python scripts/sign_update_manifest.py release/latest.json --key-file .keys/update-signing.pem
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zgent-desktop-signature
+          path: release/latest.json.sig
+          if-no-files-found: error
+
   sdist-wheel:
     name: 跨平台 sdist / wheel
+    if: github.event_name == 'push' || inputs.tag != ''
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -124,7 +210,8 @@ jobs:
 
   publish:
     name: 发布到 GitHub Release
-    needs: [desktop-windows, sdist-wheel]
+    needs: [desktop-windows, sign-manifest, sdist-wheel]
+    if: github.event_name == 'push' || inputs.tag != ''
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -141,6 +228,10 @@ jobs:
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
           TAG="v${TAG#v}"
+          if [ ! -f artifacts/latest.json.sig ]; then
+            echo "::error::缺少 latest.json.sig，拒绝发布未签名的更新清单"
+            exit 1
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" artifacts/* --clobber
             echo "Release $TAG 已存在，产物已覆盖上传"
@@ -151,3 +242,61 @@ jobs:
               artifacts/*
             echo "Release 已创建：$TAG"
           fi
+
+  verify-release:
+    name: 回下载 Release 资产验签
+    needs: [publish]
+    if: github.event_name == 'push' || inputs.tag != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: 安装验签依赖
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "cryptography>=42"
+
+      - name: 下载 Release 资产并用客户端同款逻辑验签
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          python - <<'PY'
+          import json, os, sys, time, urllib.request
+
+          from zgent.updater import verify_manifest_signature
+
+          tag = "v" + os.environ["TAG"].strip().lstrip("v")
+          base = f"https://github.com/{os.environ['REPO']}/releases/download/{tag}"
+
+          def fetch(name):
+              request = urllib.request.Request(
+                  f"{base}/{name}", headers={"User-Agent": "zgent-release-check"}
+              )
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  return response.read()
+
+          last = None
+          for attempt in range(10):
+              try:
+                  raw = fetch("latest.json")
+                  document = json.loads(fetch("latest.json.sig"))
+                  break
+              except Exception as exc:  # Release 资产刚上传时 CDN 可能还没就绪
+                  last = exc
+                  print(f"第 {attempt + 1} 次下载失败：{exc}")
+                  time.sleep(6)
+          else:
+              sys.exit(f"无法从 Release 下载 latest.json / latest.json.sig：{last}")
+
+          result = verify_manifest_signature(raw, document)
+          manifest = json.loads(raw)
+          if str(manifest.get("version")) != tag.lstrip("v"):
+              sys.exit("Release 上的 latest.json 版本与标签不一致")
+          print("已发布清单验签通过：", result, manifest["version"])
+          PY

@@ -479,7 +479,7 @@ input[type="range"]::-webkit-slider-thumb {
   font-size: 12.5px;
   animation: toast-in 0.2s ease;
 }
-.toast.ok { box-shadow: var(--shadow-pop), inset 3px 0 0 var(--jade); }
+.toast.ok, .toast.good { box-shadow: var(--shadow-pop), inset 3px 0 0 var(--jade); }
 .toast.bad { box-shadow: var(--shadow-pop), inset 3px 0 0 var(--coral); }
 @keyframes toast-in { from { opacity: 0; transform: translateY(8px); } }
 
@@ -579,3 +579,73 @@ html[data-embed="1"] .status-card { display: none; }
   html[data-embed="1"] .side-nav nav a { white-space: nowrap; padding: 7px 12px; font-size: 12px; }
   html[data-embed="1"] .content { height: auto; overflow: visible; padding: 18px 14px 90px; }
 }
+
+/* ---------------------------------------------------------------- select skin
+   原生 select 的弹层由系统绘制，浅色主题下是白底黑字、深色主题下是系统色，
+   和界面里的扁平表面不是一套。这里保留原生控件（脚本照旧读写 .value），
+   只把它藏起来，在上面盖一个自绘按钮与菜单。 */
+.zg-native-select {
+  position: absolute;
+  width: 1px; height: 1px;
+  margin: -1px; padding: 0; border: 0;
+  opacity: 0; pointer-events: none; overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+.zg-select { position: relative; display: block; min-width: 0; }
+.zg-select-btn {
+  display: flex; align-items: center; gap: 8px;
+  width: 100%; height: 38px; padding: 0 10px 0 12px;
+  border: 0; border-radius: var(--r-2);
+  background: var(--surface-2); color: var(--ink-1);
+  font: inherit; font-size: 13px; text-align: left;
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  cursor: pointer;
+  transition: background 0.15s ease, box-shadow 0.15s ease;
+}
+.zg-select-btn:hover { background: var(--surface-1); }
+.zg-select-btn:focus-visible { outline: 2px solid var(--accent-line); outline-offset: 2px; }
+.zg-select[data-open="true"] .zg-select-btn {
+  background: var(--surface-1);
+  box-shadow: inset 0 0 0 1.5px var(--accent-line);
+}
+.zg-select-value {
+  flex: 1; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.zg-select[data-empty="true"] .zg-select-value { color: var(--ink-4); }
+.zg-select-caret {
+  flex: none; width: 12px; height: 12px;
+  color: var(--ink-3);
+  transition: transform 0.18s ease;
+}
+.zg-select[data-open="true"] .zg-select-caret { transform: rotate(180deg); }
+.zg-select-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.pref-row .zg-select { min-width: 160px; }
+.pref-row .zg-select-btn { height: 34px; padding: 0 9px 0 12px; font-size: 12.5px; }
+
+.zg-select-menu {
+  position: fixed; z-index: 60;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--surface-1);
+  box-shadow: 0 0 0 1px var(--line-2), 0 14px 36px rgba(10, 14, 24, 0.18);
+  max-height: min(300px, 60vh);
+  overflow: auto;
+  animation: zg-select-in 0.14s ease;
+}
+@keyframes zg-select-in { from { opacity: 0; transform: translateY(-4px); } }
+.zg-select-option {
+  display: flex; align-items: center; gap: 8px;
+  width: 100%; padding: 7px 9px;
+  border: 0; border-radius: 7px;
+  background: transparent; color: var(--ink-2);
+  font: inherit; font-size: 12.5px; text-align: left;
+  cursor: pointer;
+}
+.zg-select-option:hover,
+.zg-select-option.is-active { background: var(--surface-2); color: var(--ink-1); }
+.zg-select-option[aria-selected="true"] { background: var(--accent-soft); color: var(--accent); }
+.zg-select-option:disabled { opacity: 0.45; cursor: not-allowed; }
+.zg-select-check { flex: none; width: 12px; height: 12px; margin-left: auto; opacity: 0; }
+.zg-select-option[aria-selected="true"] .zg-select-check { opacity: 1; }

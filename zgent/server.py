@@ -24,14 +24,18 @@ import httpx
 from . import __version__
 from .auth import SESSION_COOKIE, SESSION_TTL, AuthError, LocalAccounts
 from .config import (
+    MODEL_SETTING_KEYS,
     PROVIDER_PRESETS,
     Config,
     apply_provider_profile,
     default_app_dir,
+    global_model_path,
     mask_secret,
     read_app_settings,
+    read_global_model_settings,
     resolve_provider,
     write_app_settings,
+    write_global_model_settings,
 )
 from .context import ContextBudget
 from .events import Event
@@ -56,7 +60,7 @@ from .modes import (
     normalize_run_mode,
 )
 from .projects import Project, ProjectRegistry, sanitize_name
-from .providers import MockProvider, OpenAICompatProvider
+from .providers import build_provider
 from .skills import load_skills
 from .tools.builtin import build_tools
 from .tools.gateway import ToolGateway
@@ -84,7 +88,9 @@ SETTINGS_CSS = WEB_DIR / "settings.css"
 SETTINGS_JS = WEB_DIR / "settings.js"
 APP_SCRIPTS = {
     f"/{name}": WEB_DIR / name
-    for name in ("app-core.js", "app-rail.js", "app-composer.js", "app-bench.js", "app-boot.js")
+    for name in (
+        "app-core.js", "app-rail.js", "app-composer.js", "app-bench.js", "app-intro.js", "app-boot.js",
+    )
 }
 MANIFEST_FILE = WEB_DIR / "manifest.webmanifest"
 SERVICE_WORKER = WEB_DIR / "sw.js"
@@ -146,18 +152,7 @@ def _visible_messages(session: Session) -> list[dict[str, Any]]:
 
 
 def make_provider(config: Config):
-    if config.provider in {"mock", "offline"}:
-        return MockProvider()
-    return OpenAICompatProvider(
-        config.base_url,
-        config.api_key,
-        config.model,
-        config.temperature,
-        timeout=config.timeout,
-        max_tokens=config.max_tokens,
-        include_usage=config.include_usage,
-        send_reasoning_effort=config.send_reasoning_effort,
-    )
+    return build_provider(config)
 
 
 class AppState:
@@ -282,6 +277,8 @@ class AppState:
         return {
             "provider": config.provider,
             "provider_id": config.provider_id,
+            "model_configured": bool(config.provider_id)
+            or global_model_path(config.app_state_dir).exists(),
             "base_url": config.base_url,
             "model": config.model,
             "api_key_set": bool(config.api_key),
@@ -725,6 +722,19 @@ class ProjectManager:
         """是否有工作区仍在跑任务；更新安装前用它做忙碌保护。"""
         return any(bool(state.running) for state in self._states.values())
 
+    def reconfigure_cached(self, skip: str = "") -> None:
+        """模型切换后把已经打开的其他工作区也换成同一套配置。
+
+        运行中的任务手里握着旧的 provider 引用，不受影响；后续新任务立即用新模型。
+        """
+        for project_id, state in list(self._states.items()):
+            if project_id == skip or state.project is None:
+                continue
+            try:
+                state.reconfigure(self.base.for_project(Path(state.project.path)))
+            except (OSError, ValueError):
+                continue
+
     def session_groups(self, limit: int = 30) -> list[dict[str, Any]]:
         """每个工作区带一小组最近会话，供左栏按工作区嵌套渲染。"""
         groups: list[dict[str, Any]] = []
@@ -736,6 +746,11 @@ class ProjectManager:
                     sessions = list_sessions(config.sessions_dir, limit=limit)
                 except (OSError, ValueError):
                     sessions = []
+            # 带上运行标记，左栏可以给正在生成的会话加一个脉冲点。
+            cached = self._states.get(project.id)
+            running_ids = set(cached.running) if cached is not None else set()
+            for item in sessions:
+                item["running"] = item["id"] in running_ids
             groups.append({
                 **project.to_dict(),
                 "active": project.id == self.registry.active_id,
@@ -884,6 +899,8 @@ class ZgentServer(ThreadingHTTPServer):
                 "usage": None,
                 "context_tokens": state.config.context_tokens,
                 "provider": state.config.provider,
+                "model_configured": bool(state.config.provider_id)
+                or global_model_path(state.config.app_state_dir).exists(),
                 "defaults": {
                     "effort": state.config.default_effort,
                     "permission": state.config.default_permission,
@@ -1393,6 +1410,8 @@ class Handler(BaseHTTPRequestHandler):
             self._resolve_approval(match.group(1), bool(payload.get("approved")), state)
         elif route == "/api/chat":
             self._chat(payload)
+        elif route == "/api/steer":
+            self._steer(payload)
         elif route == "/api/cancel":
             self._cancel_run(payload)
         elif route == "/api/providers":
@@ -1777,6 +1796,33 @@ class Handler(BaseHTTPRequestHandler):
         entry["loop"].call_soon_threadsafe(entry["task"].cancel)
         self._send_json({"cancelled": True, "session": session_id})
 
+    def _steer(self, payload: dict[str, Any]) -> None:
+        """运行中插话：跨线程投进该会话 Agent 的收件箱，step 边界生效。
+
+        这里只负责投递，不改 session：真正的落盘与事件由 Agent 在安全
+        注入点统一处理，避免 user 消息插进 assistant tool_calls 与 tool
+        结果之间，破坏工具配对。
+        """
+        state = self.server.projects.state(str(payload.get("project") or "") or None)
+        session_id = str(payload.get("session") or "")
+        text = str(payload.get("text") or "").strip()
+        if not text:
+            self._send_json({"error": "插话内容不能为空"}, 400)
+            return
+        if len(text) > 2000:
+            self._send_json({"error": "插话过长（上限 2000 字）"}, 400)
+            return
+        entry = state.running.get(session_id)
+        if not entry or entry.get("task") is None or entry.get("steer") is None:
+            self._send_json({"error": "该会话没有正在运行的任务", "code": "not_running"}, 409)
+            return
+        loop = entry.get("loop")
+        if loop is None or loop.is_closed():
+            self._send_json({"error": "任务正在收尾", "code": "not_running"}, 409)
+            return
+        loop.call_soon_threadsafe(entry["steer"].put_nowait, text)
+        self._send_json({"queued": True, "session": session_id})
+
     # ---------------------------------------------------------- 应用级服务库
 
     def _app_dir(self) -> Path:
@@ -1882,6 +1928,23 @@ class Handler(BaseHTTPRequestHandler):
         让配置回退到 .env 或默认值；否则下次聊天仍会请求已删除的服务。
         """
         manager = self.server.projects
+        # 模型选择现在是应用级的：服务被删后，全局模型引用也要一起清掉，
+        # 否则任何工作区重新加载配置都会把已删除的服务 id 又带回来。
+        app_dir = self._app_dir()
+        global_model = read_global_model_settings(app_dir)
+        if str(global_model.get("provider_id") or "") == provider_id:
+            global_model["provider_id"] = ""
+            if deleted:
+                if str(global_model.get("base_url") or "").rstrip("/") == str(
+                    deleted.get("base_url") or ""
+                ).rstrip("/"):
+                    global_model.pop("base_url", None)
+                if str(global_model.get("api_key") or "") == str(deleted.get("api_key") or ""):
+                    global_model.pop("api_key", None)
+            try:
+                write_global_model_settings(app_dir, global_model)
+            except OSError:
+                pass
         for project in manager.registry.list():
             settings_path = Path(project.path) / ".zgent" / "settings.json"
             if not settings_path.exists():
@@ -1911,6 +1974,7 @@ class Handler(BaseHTTPRequestHandler):
                 # 重新从磁盘派生配置，确保 base_url / api_key / provider 同步更新。
                 fresh = Config.from_env(Path(project.path), manager.base.app_state_dir)
                 cached.reconfigure(fresh)
+        manager.reconfigure_cached()
 
     # ---------------------------------------------------------- 数据与日志统计
 
@@ -2104,7 +2168,21 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({"error": f"写入设置失败：{exc}"}, 500)
             return
         config.api_key = runtime_key
+        # 模型选择是应用级偏好：写进应用目录后，其他工作区立即跟着切。
+        model_changed = bool(set(payload) & set(MODEL_SETTING_KEYS))
+        if model_changed:
+            global_model = {key: getattr(config, key) for key in MODEL_SETTING_KEYS}
+            if config.provider_id:
+                # 选了服务库条目时，密钥只留在服务库里，不重复落盘。
+                global_model["api_key"] = ""
+            try:
+                write_global_model_settings(config.app_state_dir, global_model)
+            except OSError as exc:
+                self._send_json({"error": f"写入模型选择失败：{exc}"}, 500)
+                return
         state.reconfigure(config)
+        if model_changed:
+            self.server.projects.reconfigure_cached(skip=state.project_id)
         self._send_json({**state.settings_payload(), "saved": True, "path": str(path)})
 
     def _test_settings(self, payload: dict[str, Any], state: AppState) -> None:
@@ -2229,7 +2307,18 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({"error": f"写入设置失败：{exc}"}, 500)
             return
         current.api_key = runtime_key
+        model_changed = any(key in data for key in MODEL_SETTING_KEYS)
+        if model_changed:
+            global_model = {key: getattr(current, key) for key in MODEL_SETTING_KEYS}
+            if current.provider_id:
+                global_model["api_key"] = ""
+            try:
+                write_global_model_settings(current.app_state_dir, global_model)
+            except OSError:
+                pass
         state.reconfigure(current)
+        if model_changed:
+            self.server.projects.reconfigure_cached(skip=state.project_id)
         self._send_json({**state.settings_payload(), "restored": True})
 
     def _chat(self, payload: dict[str, Any]) -> None:
@@ -2305,6 +2394,18 @@ class Handler(BaseHTTPRequestHandler):
             )
         except (BrokenPipeError, ConnectionResetError):
             pass
+        except Exception as exc:
+            # 响应头已经发出去了，这里再抛只会让前端看到一条静默断流；
+            # 把异常变成一条 error 事件，保证「为什么停了」有处可查。
+            try:
+                line = json.dumps(
+                    {"type": "error", "data": {"message": f"{type(exc).__name__}: {exc}"}},
+                    ensure_ascii=False,
+                )
+                self.wfile.write(f"data: {line}\n\n".encode("utf-8"))
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
         finally:
             # _pump 未启动就失败时，清掉占位，避免会话被永久标记为运行中。
             with state.lock:
@@ -2331,11 +2432,18 @@ class Handler(BaseHTTPRequestHandler):
         state = state or self.server.state
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue[Event | None] = asyncio.Queue()
+        # 运行中插话的收件箱：HTTP 线程投递，Agent 在 step 边界取走。
+        # 与事件队列分开，避免插话被当成「内核事件」写回前端。
+        inbox: asyncio.Queue[str] = asyncio.Queue()
+        # 只记录本次运行自己发起的审批：清理时不能碰同工作区其他会话的待审批，
+        # 否则并行会话里已经显示出来的卡片会被另一次流结束悄悄作废。
+        owned_approvals: set[str] = set()
 
         async def approver(name: str, args: dict[str, Any]) -> bool:
             approval_id = uuid.uuid4().hex[:12]
             future: asyncio.Future[bool] = loop.create_future()
             state.approvals[approval_id] = (loop, future)
+            owned_approvals.add(approval_id)
             await queue.put(Event("approval_required", {
                 "id": approval_id,
                 "name": name,
@@ -2343,14 +2451,29 @@ class Handler(BaseHTTPRequestHandler):
             }))
             try:
                 approved = await asyncio.wait_for(future, timeout=APPROVAL_TIMEOUT)
-            except (asyncio.TimeoutError, asyncio.CancelledError):
+                reason = "approved" if approved else "denied"
+            except asyncio.TimeoutError:
                 approved = False
+                reason = "timeout"
+            except asyncio.CancelledError:
+                # 任务被停止：这次审批直接作废。取消必须继续往外抛——
+                # 吞掉它会退化成本次工具「未获批准」，任务照样跑完，
+                # /api/cancel 就变成了假停止。
+                state.approvals.pop(approval_id, None)
+                queue.put_nowait(Event("approval_resolved", {
+                    "id": approval_id,
+                    "name": name,
+                    "approved": False,
+                    "reason": "cancelled",
+                }))
+                raise
             finally:
                 state.approvals.pop(approval_id, None)
             await queue.put(Event("approval_resolved", {
                 "id": approval_id,
                 "name": name,
                 "approved": approved,
+                "reason": reason,
             }))
             return approved
 
@@ -2428,6 +2551,7 @@ class Handler(BaseHTTPRequestHandler):
             ),
             intent_thread=state.intent_thread(session.id).get("thread", ""),
             intent_turns=int(state.intent_thread(session.id).get("turns", 0)),
+            steer_inbox=inbox,
         )
 
         async def produce() -> None:
@@ -2454,10 +2578,21 @@ class Handler(BaseHTTPRequestHandler):
         producer = asyncio.create_task(produce())
         with state.lock:
             entry = state.running.setdefault(session.id, {})
-            entry.update({"loop": loop, "task": producer})
+            # steer 与 loop/task 同一份条目：/api/steer 从其他线程按会话找到它。
+            entry.update({"loop": loop, "task": producer, "steer": inbox})
         try:
             while True:
-                event = await queue.get()
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=15.0)
+                except asyncio.TimeoutError:
+                    # 本地模型首字可能很慢；空注释帧让代理/WebView 不把连接当空闲掐掉，
+                    # 前端只解析 data: 行，会直接忽略它。
+                    try:
+                        self.wfile.write(b": ping\n\n")
+                        self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError):
+                        break
+                    continue
                 if event is None:
                     break
                 line = f"data: {json.dumps(event.to_dict(), ensure_ascii=False)}\n\n"
@@ -2469,10 +2604,11 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             if not producer.done():
                 producer.cancel()
-            for approval_id, (_loop, future) in list(state.approvals.items()):
-                if not future.done():
-                    future.cancel()
-                state.approvals.pop(approval_id, None)
+            # 只收口本次运行自己的审批；其他会话还在等待的 future 必须留着。
+            for approval_id in list(owned_approvals):
+                entry = state.approvals.pop(approval_id, None)
+                if entry is not None and not entry[1].done():
+                    entry[1].cancel()
             with state.lock:
                 state.running.pop(session.id, None)
 

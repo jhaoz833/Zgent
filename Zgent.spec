@@ -26,10 +26,22 @@ def read_version() -> str:
 
 
 def make_icon() -> str:
-    """把 192px PNG 封装成 ICO（Vista+ 支持 PNG 压缩图标项）。"""
-    png = (ROOT / "zgent" / "web" / "icon-192.png").read_bytes()
+    """取多尺寸 ICO 给 exe 内嵌。
+
+    优先用 zgent/web/icon.ico —— 它由 icon.svg 渲染、含 16/24/32/48/64/128/256
+    七个尺寸，任务栏、资源管理器大图标、Alt+Tab 各取所需。
+    只有它缺失时才退回「把 192px PNG 包成单尺寸 ICO」的老做法：那样 Windows
+    只能自己缩放，20px 以下会糊。
+    """
     target = BUILD / "zgent.ico"
     target.parent.mkdir(parents=True, exist_ok=True)
+
+    multi = ROOT / "zgent" / "web" / "icon.ico"
+    if multi.is_file() and multi.stat().st_size > 0:
+        target.write_bytes(multi.read_bytes())
+        return str(target)
+
+    png = (ROOT / "zgent" / "web" / "icon-192.png").read_bytes()
     header = struct.pack("<HHH", 0, 1, 1)
     entry = struct.pack("<BBBBHHII", 192, 192, 0, 0, 1, 32, len(png), 22)
     target.write_bytes(header + entry + png)

@@ -10,6 +10,19 @@ from typing import Any
 from .secrets import protect, unprotect
 
 SETTINGS_REL = Path(".zgent") / "settings.json"
+# 模型相关键是应用级偏好：在哪个工作区切换模型，其他工作区也跟着用同一个模型。
+MODEL_SETTING_KEYS = (
+    "provider",
+    "provider_id",
+    "base_url",
+    "model",
+    "api_key",
+    "temperature",
+    "max_tokens",
+    "timeout",
+    "include_usage",
+    "send_reasoning_effort",
+)
 _SETTING_KEYS = (
     "provider",
     "provider_id",
@@ -231,6 +244,60 @@ def resolve_provider(app_dir: Path, provider_id: str) -> dict[str, Any] | None:
     return None
 
 
+def global_model_path(app_dir: Path) -> Path:
+    """应用级模型选择：切到哪个工作区都沿用同一个模型与服务。"""
+    return Path(app_dir) / "model.json"
+
+
+def read_global_model_settings(app_dir: Path) -> dict[str, Any]:
+    """读应用级模型选择；文件缺失或损坏时返回空字典（行为与旧版一致）。"""
+    path = global_model_path(app_dir)
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    result = {key: data[key] for key in MODEL_SETTING_KEYS if key in data}
+    if "api_key" in result:
+        result["api_key"] = unprotect(str(result.get("api_key") or ""))
+    return result
+
+
+def write_global_model_settings(app_dir: Path, settings: dict[str, Any]) -> Path:
+    """把模型选择写到应用级目录，所有工作区共用。密钥同样加密落盘。"""
+    path = global_model_path(app_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {key: settings.get(key) for key in MODEL_SETTING_KEYS if key in settings}
+    if "api_key" in payload:
+        payload["api_key"] = protect(str(payload.get("api_key") or ""))
+    path.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def apply_global_model(config: "Config") -> "Config":
+    """把应用级模型选择覆盖到配置上。
+
+    模型是全局偏好：在任一工作区切换后，其他工作区（包括还没有自己的
+    settings.json 的新工作区）都沿用同一个模型与服务。
+    """
+    for key, value in read_global_model_settings(config.app_state_dir).items():
+        if value is None:
+            if key == "max_tokens":
+                config.max_tokens = None
+            continue
+        try:
+            setattr(config, key, _coerce(key, value))
+        except (TypeError, ValueError):
+            continue
+    return config
+
+
 def apply_provider_profile(config: "Config") -> "Config":
     """provider_id 非空且能在服务库里找到时，用库中条目覆盖 base_url / api_key。
 
@@ -317,7 +384,9 @@ class Config:
                     setattr(config, key, _coerce(key, data[key]))
                 except (TypeError, ValueError):
                     continue
-        return apply_provider_profile(config)
+        # 应用级模型选择覆盖项目级模型字段：模型只在设置里选一次，
+        # 切到其他工作区不用重选。上下文预算等其余键仍按项目各自生效。
+        return apply_provider_profile(apply_global_model(config))
 
     def for_project(self, project_dir: Path) -> "Config":
         """派生一个指向别的项目的配置。
@@ -350,7 +419,9 @@ class Config:
         derived.intent_panel = self.intent_panel
         derived.intent_timeout = self.intent_timeout
         derived.upload_max_mb = self.upload_max_mb
-        return apply_provider_profile(derived)
+        # 新工作区没有自己的配置时，模型仍以全局选择为准；
+        # 没有全局选择才沿用当前项目这套（旧行为）。
+        return apply_provider_profile(apply_global_model(derived))
 
     @staticmethod
     def read_settings(workspace: Path | None = None) -> dict[str, Any]:

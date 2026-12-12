@@ -44,12 +44,15 @@ git push origin master --tags
 | Job | 产出 |
 | --- | --- |
 | `desktop-windows` | `Zgent-<版本>-win-x64.zip` + `latest.json`（PyInstaller 打包 + **自检通过**才产出） |
+| `sign-manifest` | `latest.json.sig`（Ed25519 签名，用环境 `release-signing` 里的私钥） |
 | `sdist-wheel` | `zgent-<版本>-tar.gz` 与 `zgent-<版本>-py3-none-any.whl` |
 | `publish` | 把上面所有文件挂到 GitHub Release，并自动生成 Release Notes |
+| `verify-release` | 回下载 Release 上的 `latest.json` / `.sig`，用客户端同款逻辑验签 |
 
-构建会自动生成两个更新文件：
+构建会自动生成三个更新文件：
 
-- `dist/latest.json`：更新清单（版本、下载地址、SHA256），随 Release 一起上传；
+- `dist/latest.json`：更新清单（版本、下载地址、SHA256、`key_id`），随 Release 一起上传；
+- `latest.json.sig`：清单签名（流水线里由 `sign-manifest` 产出，必须和清单放在同一个 Release）；
 - `dist/Zgent/update.default.json`：默认更新源，已打进 zip。用户第一次启动就会从
   `https://github.com/jhaoz833/Zgent/releases/latest/download/latest.json` 检查更新。
 
@@ -58,13 +61,53 @@ git push origin master --tags
 发布完去 <https://github.com/jhaoz833/Zgent/releases> 确认 zip、`latest.json` 都能下载即可。
 `latest.json` 必须和 zip 放在同一个 Release 里，否则客户端检查更新会失败。
 
+## 更新清单签名（一次性准备）
+
+客户端只接受带 Ed25519 签名的清单：打包版缺少 `latest.json.sig`、签名不对或用了
+未知密钥，都会直接拒绝更新。签名密钥只在本地生成一次：
+
+```bash
+# 口令至少 12 位；私钥写到 .keys/（已被 .gitignore 忽略）
+python scripts/gen_update_key.py --install-public --key-id zgent-2026
+```
+
+脚本会打印一段 base64（加密后的整份私钥 PEM），把它和口令存成 GitHub secrets：
+
+| 位置 | 名称 | 内容 |
+| --- | --- | --- |
+| Settings → Environments → `release-signing` | `UPDATE_SIGNING_KEY` | 脚本打印的 base64 私钥 |
+| 同上 | `UPDATE_SIGNING_KEY_PASSPHRASE` | 生成密钥时输入的口令 |
+
+然后提交 `zgent/update_keys.py`（只有公钥和 `ACTIVE_KEY_ID`，可以公开）并重新打包。
+私钥、口令永远不要提交或发给别人。
+
+发布时 `sign-manifest` job 会：
+
+1. 校验 `latest.json` 的版本与标签一致、`schema=2`、有 `key_id`、SHA256 与 zip 一致；
+2. 用 secret 里的私钥签 `latest.json` 的**原始字节**，产出 `latest.json.sig`；
+3. 用 `zgent/update_keys.py` 的公钥自检（公钥没配或与私钥不匹配就失败）；
+4. 把 `.sig` 一并挂到 Release，最后由 `verify-release` 回下载真实资产再验一次。
+
+**线上已有、还没有 `.sig` 的旧版本**，可以本地补签后上传：
+
+```bash
+python scripts/sign_update_manifest.py latest.json --key-file .keys/zgent-2026.private.pem
+gh release upload v0.4.1 latest.json.sig --clobber
+```
+
+补签必须用当初发布的那个 `latest.json` 原文件：客户端逐字节验签，重新生成一份
+（哪怕内容一样、只是格式不同）签名就对不上。
+
+源码调试时可以设置 `ZGENT_UPDATE_ALLOW_UNSIGNED=1` 跳过验签；打包后的客户端不认
+这个开关，永远要求签名。
+
 ## 本地先验一遍
 
 不想等 CI 的话，本地跑同一条链路：
 
 ```bash
 python build_windows.py --clean   # 打包 + 自检 + 产出 zip
-python -m pytest                  # 169 项测试
+python -m pytest                  # 全量测试
 ```
 
 自检失败会让构建以非零码退出——这是有意的：宁可不发版，也不要发一个一启动就崩的包。
@@ -114,6 +157,15 @@ GitHub 的 `windows-latest` 自带 WebView2 Runtime；如果是自建 runner，�
 **Release 里没有桌面 zip**
 说明 `desktop-windows` job 失败了，看 Actions 日志；最常见的是 PyInstaller 缺依赖
 （`pip install -e ".[build]"` 那步没跑成功）。
+
+**Release 卡在「签名更新清单」**
+确认 `zgent/update_keys.py` 的 `ACTIVE_KEY_ID` 非空，并且 `release-signing`
+environment 里配好了 `UPDATE_SIGNING_KEY` / `UPDATE_SIGNING_KEY_PASSPHRASE`。
+base64 解出来的 PEM 必须是 `gen_update_key.py` 生成、且公钥已经写进仓库的那把密钥。
+
+**客户端提示「更新清单签名校验失败」**
+Release 上的 `latest.json` 和 `latest.json.sig` 不是同一份字节。重跑发布流水线，
+或按「更新清单签名」里的补签流程重新上传；不要手动编辑已发布的 `latest.json`。
 
 **zip 里少东西**
 `build_windows.py` 每次都先清 `dist/Zgent` 再重新收集，跑一次完整的构建即可。

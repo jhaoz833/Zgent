@@ -83,8 +83,11 @@ def test_write_update_manifest_contains_hash_and_size(tmp_path, monkeypatch):
         notes="测试说明",
         min_version="9.0.0",
         channel="beta",
+        key_id="test-key",
     )
     data = json.loads(manifest.read_text(encoding="utf-8"))
+    assert data["schema"] == 2
+    assert data["key_id"] == "test-key"
     assert data["version"] == "9.9.9"
     assert data["url"] == "https://example.com/Zgent.zip"
     assert data["sha256"] == hashlib.sha256(b"payload").hexdigest()

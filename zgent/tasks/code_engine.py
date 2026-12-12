@@ -324,7 +324,16 @@ class CodeTaskEngine(TaskEngine):
                 if chunk.tool_calls:
                     calls = chunk.tool_calls
 
-        await asyncio.wait_for(consume(), timeout=self.call_timeout)
+        # 与 research 引擎一致：把单次调用超时收紧到任务剩余墙钟预算，
+        # 否则一次卡住的流会让总时长越过 deadline。
+        timeout = self.call_timeout
+        if self.deadline:
+            remaining = self.deadline - time.time()
+            if remaining <= 0:
+                raise TimeoutError("超出时间预算")
+            timeout = min(timeout, remaining)
+
+        await asyncio.wait_for(consume(), timeout=timeout)
         return "".join(text_parts), calls
 
     def _compact(self, messages: list[Message]) -> list[Message]:

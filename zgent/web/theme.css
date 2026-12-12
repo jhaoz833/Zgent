@@ -194,10 +194,32 @@ button { cursor: pointer; }
 
 ::selection { background: var(--accent-soft); }
 
+/* 首屏粒子背景的取色：跟随主题，浅色下压一档免得抢文字。
+   写成 "r, g, b" 三元组，canvas 里直接拼 rgba()。 */
+:root {
+  --particle-rgb: 88, 101, 242;
+  --particle-glow-rgb: 124, 92, 255;
+  --particle-strength: 0.78;
+}
+html[data-theme="dark"] {
+  --particle-rgb: 132, 148, 255;
+  --particle-glow-rgb: 82, 232, 255;
+  --particle-strength: 1;
+}
+
+/* 焦点环用 outline 而不是 box-shadow：组件自己几乎都声明了 box-shadow
+   （.btn / .picker-trigger / .chip …），同特异性的 :focus-visible 写在前面
+   会被它们整条盖掉，键盘用户在按钮上就完全看不到焦点在哪。
+   outline 走另一条渲染通道，谁也覆盖不了它。 */
 :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+/* 输入类控件自带聚焦态（描边 + 内发光），再叠一圈 outline 反而糊。 */
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
   outline: none;
-  box-shadow: var(--focus);
-  border-radius: var(--r-1);
 }
 
 /* Buttons — flat fills, hairline borders, no bevels */

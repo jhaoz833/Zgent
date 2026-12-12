@@ -17,7 +17,8 @@ param(
     [string]$Target = "",
     [string]$Mode = "Install",
     [string]$DesktopDir = "",
-    [string]$ProgramsDir = ""
+    [string]$ProgramsDir = "",
+    [string]$Icon = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -56,6 +57,18 @@ if (-not (Test-Path -LiteralPath $Target)) {
 $targetPath = (Resolve-Path -LiteralPath $Target).Path
 $workDir = Split-Path -Parent $targetPath
 
+# 图标优先取 exe 同目录的 Zgent.ico：换图标只要替换这个文件并重跑本脚本，
+# 不必重新打包 exe。没有它才退回 exe 内嵌图标。
+$iconPath = $targetPath
+if ($Icon -and (Test-Path -LiteralPath $Icon)) {
+    $iconPath = (Resolve-Path -LiteralPath $Icon).Path
+} else {
+    $sibling = Join-Path $workDir "$AppName.ico"
+    if (Test-Path -LiteralPath $sibling) {
+        $iconPath = (Resolve-Path -LiteralPath $sibling).Path
+    }
+}
+
 $shell = New-Object -ComObject WScript.Shell
 foreach ($dir in Get-ShortcutDirs) {
     if (-not (Test-Path -LiteralPath $dir)) {
@@ -65,9 +78,10 @@ foreach ($dir in Get-ShortcutDirs) {
     $shortcut = $shell.CreateShortcut($link)
     $shortcut.TargetPath = $targetPath
     $shortcut.WorkingDirectory = $workDir
-    $shortcut.IconLocation = "$targetPath,0"
+    $shortcut.IconLocation = "$iconPath,0"
     $shortcut.Description = "Zgent - Agent Harness"
     $shortcut.WindowStyle = 1
     $shortcut.Save()
     Write-Output "created: $link"
+    Write-Output "  icon: $iconPath"
 }

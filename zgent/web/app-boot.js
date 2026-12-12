@@ -1,9 +1,20 @@
 /* Zgent · 启动与事件绑定 */
 
+function renderWelcomeSteps(configured) {
+  const step = document.querySelector('.welcome-step[data-step="model"]');
+  const button = $("welcomeModel");
+  if (!step || !button) return;
+  const done = Boolean(configured);
+  step.classList.toggle("is-done", done);
+  button.classList.toggle("is-done", done);
+  button.textContent = done ? "修改" : "去配置";
+}
+
 function setWorkspaceReady(ready) {
   state.needsWorkspace = !ready;
   const app = document.querySelector(".app");
   if (app) app.dataset.workspace = ready ? "ready" : "none";
+  syncChatParticles();
   const welcome = $("workspaceWelcome");
   if (welcome) welcome.hidden = ready;
   const input = $("input");
@@ -32,6 +43,7 @@ function applyBootstrap(data) {
 
   const ready = Boolean(data.project && data.project.id) && !data.needs_workspace;
   setWorkspaceReady(ready);
+  renderWelcomeSteps(data.model_configured);
 
   const chip = $("projectChip");
   if (chip) {
@@ -57,15 +69,16 @@ function applyBootstrap(data) {
   if (usageChip) usageChip.hidden = true;
   setContext(0, data.context_tokens || state.contextBudget);
 
-  if (data.running) {
-    state.remoteRun = true;
-    state.busy = true;
-    setBusy(true);
-    toast("本任务仍有任务在运行，点「停止」可中断", "bad");
-  } else {
-    state.remoteRun = false;
-    state.busy = false;
-    setBusy(false);
+  // 运行态按会话记录：别的会话在生成时，这里仍可切换、新建与发送。
+  const activeKey = runKey(state.project, data.session);
+  if (data.running && !state.runs.has(activeKey)) {
+    state.remoteRuns.add(activeKey);
+  } else if (!data.running) {
+    state.remoteRuns.delete(activeKey);
+  }
+  syncBusyState();
+  if (data.running && !state.runs.has(activeKey)) {
+    toast("该会话仍在其他页面运行，可点「停止」中断", "bad");
   }
 
   let saved = "";
@@ -76,6 +89,9 @@ function applyBootstrap(data) {
   if (ready) {
     rememberSession(data.session);
     renderMessages(data.messages);
+    // 切回一个仍在生成的会话时，把后台运行的实时气泡挂回来。
+    const running = state.runs.get(activeKey);
+    if (running) mountRunBubble(running);
     setStageTitle(sessionTitleFrom(data.messages), state.busy);
     loadHistory();
   } else {
@@ -84,6 +100,7 @@ function applyBootstrap(data) {
     state.sessionGroups = [];
     renderHistory();
     clearThread();
+    syncBusyState();
     setStageTitle("新会话", false);
   }
   resetRunPanels();
@@ -93,6 +110,7 @@ function applyBootstrap(data) {
 }
 
 async function boot() {
+  const app = document.querySelector(".app");
   try {
     await loadModes();
 
@@ -111,13 +129,25 @@ async function boot() {
     state.project = (data.project && data.project.id) || "";
     try { localStorage.setItem(PROJECT_KEY, state.project); } catch (error) { /* ignore */ }
     applyBootstrap(data);
+    if (app) app.dataset.boot = "ready";
   } catch (error) {
+    if (app) app.dataset.boot = "error";
     setModelLabel("连接失败");
     const dot = $("modelDot");
     if (dot) dot.className = "model-dot err";
     const box = document.createElement("div");
     box.className = "error-box";
-    box.textContent = "无法连接后端：" + error.message;
+    const text = document.createElement("p");
+    text.textContent = "无法连接后端：" + error.message;
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.className = "btn";
+    retry.textContent = "重试连接";
+    retry.addEventListener("click", () => {
+      box.remove();
+      boot();
+    });
+    box.append(text, retry);
     thread().appendChild(box);
     syncThreadEmpty();
   }
@@ -132,6 +162,12 @@ $("input").addEventListener("input", () => {
 $("input").addEventListener("keydown", (event) => {
   if (event.isComposing) return;
   if (inlineMenuKey(event)) return;
+  // 运行中：Ctrl+Enter 插话引导（Enter 仍是排队，保持原语义）。
+  if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && state.busy) {
+    event.preventDefault();
+    steerInput();
+    return;
+  }
   if (event.key !== "Enter" || event.shiftKey) return;
   event.preventDefault();
   $("composer").requestSubmit();
@@ -207,6 +243,9 @@ document.addEventListener("keydown", (event) => {
     if (modal && !modal.hidden) { closeShortcuts(); return; }
     if (modelMenuOpen) { closeModelMenu(); return; }
     if (document.querySelector('.picker[data-open="true"]')) { closePickers(); return; }
+    // 窄屏工作台是浮层：Esc 先收浮层，再轮到下面的操作——
+    // 否则想关面板时会把一条待审批顺手拒掉。
+    if (state.benchOpen && window.matchMedia("(max-width: 1180px)").matches) { setBenchOpen(false); return; }
     if (state.pending.size) {
       const card = pendingApprovalCard();
       if (card) resolveApproval(card, false);
@@ -303,6 +342,7 @@ $("exportSession").addEventListener("click", exportSession);
 
 $("projectAdd").addEventListener("click", () => addWorkspace(false));
 $("welcomeChoose").addEventListener("click", () => addWorkspace(true));
+$("welcomeModel").addEventListener("click", () => openSettingsModal({ section: "model" }));
 $("wsClose").addEventListener("click", closeWorkspaceDialog);
 $("wsCancel").addEventListener("click", closeWorkspaceDialog);
 $("wsGo").addEventListener("click", () => loadWorkspaceDir($("wsPath").value));
@@ -479,7 +519,7 @@ $("attachList").addEventListener("click", (event) => {
 $("queueItems").addEventListener("click", (event) => {
   const button = event.target.closest("[data-queue]");
   if (!button) return;
-  state.queue.splice(Number(button.dataset.queue), 1);
+  currentQueue().splice(Number(button.dataset.queue), 1);
   renderQueue();
 });
 
@@ -537,10 +577,7 @@ $("thread").addEventListener("click", async (event) => {
   setTimeout(() => { button.textContent = "复制"; }, 1200);
 });
 
-document.querySelector(".bench-tabs").addEventListener("click", (event) => {
-  const button = event.target.closest("[data-tab]");
-  if (button) selectTab(button.dataset.tab);
-});
+bindBenchTabs();
 $("benchToggle").addEventListener("click", () => setBenchOpen(!state.benchOpen));
 $("benchClose").addEventListener("click", () => setBenchOpen(false));
 
@@ -766,40 +803,56 @@ function setAuthError(message) {
   box.hidden = !message;
 }
 
-function showAuthGate(mode) {
+/* 登录卡拆成「准备」和「呈现」两步：首次打开时要先播开场动画，
+   动画期间表单不能露出来，焦点也不能落在遮罩底下。 */
+function prepareAuthGate(mode) {
   const gate = $("authGate");
   if (!gate) return;
-  gate.hidden = false;
+  // 登录卡盖住了整个界面，别让左栏骨架在它背后一直闪。
+  const app = document.querySelector(".app");
+  if (app) app.dataset.boot = "ready";
   gate.dataset.mode = mode;
+  const shell = $("authShell");
+  if (shell) shell.dataset.mode = mode;
   const setup = mode === "setup";
   $("authTitle").textContent = setup ? "创建本地账户" : "登录 Zgent";
   $("authSub").textContent = setup
-    ? "首次使用：账户只保存在这台电脑上，不会上传。"
+    ? "第一步：创建账户。只保存在这台电脑上，不会上传。"
     : "使用本机账户继续。";
   $("authConfirmRow").hidden = !setup;
   $("authPassword").autocomplete = setup ? "new-password" : "current-password";
   $("authSubmit").textContent = setup ? "创建并进入" : "登录";
   $("authFootText").textContent = setup
     ? "密码只保存为加盐哈希，无法找回，请妥善保管。"
-    : "账户只保存在这台电脑上，不会上传。";
-  $("authReset").hidden = setup;
+    : "账户只保存在这台电脑上，按 Windows 用户隔离。";
+  $("authResetRow").hidden = setup;
   setAuthError("");
+}
+
+function revealAuthGate() {
+  const gate = $("authGate");
+  if (!gate) return;
+  gate.hidden = false;
+  syncChatParticles();
   $("authEmail").focus();
 }
 
-async function initAuth() {
-  try {
+function showAuthGate(mode) {
+  prepareAuthGate(mode);
+  revealAuthGate();
+}
+
+async function initAuth() {  try {
     const status = await apiGet("/api/auth/status");
     state.account = status.account || null;
     if (status.authenticated) {
       renderAccount();
-      return true;
+      return status;
     }
-    showAuthGate(status.mode || "login");
-    return false;
+    return status;
   } catch (error) {
     // 后端不可达时照常进入 boot，让原有的「连接失败」提示显示出来。
-    return true;
+    return null;
   }
 }
 
@@ -828,14 +881,18 @@ async function submitAuth(event) {
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "操作失败");
     state.account = data.account || { email };
+    // 注册成功先挂上遮罩再收登录卡，否则中间会闪一屏骨架。
+    const intro = setup ? playIntro("welcome", { account: state.account }) : null;
     $("authGate").hidden = true;
     $("authPassword").value = "";
     $("authConfirm").value = "";
+    syncChatParticles();
     renderAccount();
     if (!appBooted) {
       appBooted = true;
       await boot();
     }
+    if (intro) await intro;
   } catch (error) {
     setAuthError(error.message);
   } finally {
@@ -879,10 +936,13 @@ $("userLogout").addEventListener("click", async () => {
 
 /* ------------------------------------------------------------------ 启动 */
 bindModelSwitch();
+initChatParticles();
 renderQuick();
 renderAttachments();
 renderQueue();
-selectTab("plan");
+// 起始页签跟 index.html 里 aria-selected="true" 的那个保持一致，
+// 否则首屏会闪一下再跳到别处，读屏软件也会先报一个不存在的选中项。
+selectTab("intent");
 try { applyChatFontSize(localStorage.getItem("zgent-font-size") || 15); } catch (error) { applyChatFontSize(15); }
 try {
   const savedRail = localStorage.getItem("zgent.rail");
@@ -905,18 +965,39 @@ function checkUpdateNotice() {
       const state = (data && data.state) || {};
       if (!data || !data.supported) return;
       if (state.phase === "available" && state.available && state.available.version) {
-        toast(`发现新版本 ${state.available.version}，可在 设置 → 高级 更新`, "ok");
+        toast(`发现新版本 ${state.available.version}，可在 设置 → 高级 更新`, "good");
       } else if (state.phase === "ready") {
-        toast("新版本已下载，重启并更新即可完成安装", "ok");
+        toast("新版本已下载，重启并更新即可完成安装", "good");
       }
     } catch (error) { /* ignore */ }
   }, 6000);
 }
 
 (async function start() {
-  if (await initAuth()) {
+  initIntro();
+  const status = await initAuth();
+  if (!status) {
+    // 后端不可达：照常进 boot，让原有的「连接失败」提示显示出来。
     appBooted = true;
     await boot();
     checkUpdateNotice();
+    return;
   }
+  if (status.authenticated) {
+    // 开场动画和 boot() 并行跑：动画有固定时长，不会把首屏拖慢。
+    const intro = playIntro(introSceneFor(status), { account: status.account });
+    appBooted = true;
+    await boot();
+    await intro;
+    checkUpdateNotice();
+    return;
+  }
+  const mode = status.mode || "login";
+  const scene = introSceneFor(status);
+  if (scene) {
+    // 首次打开：先播动画，播完再把注册卡放出来，焦点落在邮箱框。
+    prepareAuthGate(mode);
+    await playIntro(scene);
+  }
+  showAuthGate(mode);
 })();

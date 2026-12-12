@@ -5,9 +5,11 @@ const state = {
   projects: [],
   skill: "",
   skillList: [],
+  // busy/remoteRun 只是「当前会话」的派生状态；真正的运行态按会话存在 runs 里。
   busy: false,
   remoteRun: false,
-  controller: null,
+  runs: new Map(),
+  remoteRuns: new Set(),
   history: [],
   sessionGroups: [],
   messages: [],
@@ -34,7 +36,7 @@ const state = {
   runMode: "act",
   web: true,
   attachments: [],
-  queue: [],
+  queues: new Map(),
   pending: new Map(),
   contextUsed: 0,
   contextBudget: 12000,
@@ -42,6 +44,42 @@ const state = {
 };
 
 const $ = (id) => document.getElementById(id);
+
+/* ------------------------------------------------- 按会话隔离的运行态
+   一个会话在生成时，其他会话仍可切换、新建、发送。运行态以
+   「工作区::会话」为键存放，busy 只是当前视图的派生值。 */
+function runKey(projectId = state.project, sessionId = state.session) {
+  return `${projectId || ""}::${sessionId || ""}`;
+}
+
+function activeRun() {
+  if (!state.session) return null;
+  return state.runs.get(runKey()) || null;
+}
+
+function sessionRunning(sessionId, projectId = state.project) {
+  if (!sessionId) return false;
+  const key = runKey(projectId, sessionId);
+  return state.runs.has(key) || state.remoteRuns.has(key);
+}
+
+function projectRunning(projectId) {
+  const prefix = `${projectId || ""}::`;
+  for (const key of state.runs.keys()) {
+    if (key.startsWith(prefix)) return true;
+  }
+  for (const key of state.remoteRuns) {
+    if (key.startsWith(prefix)) return true;
+  }
+  return false;
+}
+
+/* 把当前会话的运行状态同步到输入区按钮与提示。 */
+function syncBusyState() {
+  state.busy = sessionRunning(state.session, state.project);
+  state.remoteRun = Boolean(state.session) && state.remoteRuns.has(runKey());
+  setBusy(state.busy);
+}
 
 /* ------------------------------------------------------- api 与工作区寻址 */
 const PROJECT_KEY = "zgent.project";
@@ -131,18 +169,305 @@ async function copyText(text) {
     area.style.opacity = "0";
     document.body.appendChild(area);
     area.select();
-    try { document.execCommand("copy"); } catch { /* ignore */ }
+    // 旧内核里 execCommand 也可能抛错或直接返回 false，两种都要如实报出去。
+    let copied = false;
+    try { copied = document.execCommand("copy"); } catch { /* ignore */ }
     area.remove();
-    return false;
+    return copied;
   }
 }
 
+const TOAST_MAX = 4;
+
 function toast(message, kind = "") {
+  const host = $("toastHost");
+  if (!host) return;
+  // 同一条消息连着弹（连点、重复失败）时只留一条，否则会叠成一摞盖住内容。
+  const last = host.lastElementChild;
+  if (last && last.dataset.message === message && last.dataset.kind === kind) {
+    clearTimeout(Number(last.dataset.timer));
+    last.dataset.timer = String(setTimeout(() => last.remove(), 3200));
+    return;
+  }
+  while (host.children.length >= TOAST_MAX) host.firstElementChild.remove();
   const node = document.createElement("div");
   node.className = `toast ${kind}`.trim();
   node.textContent = message;
-  $("toastHost").appendChild(node);
-  setTimeout(() => node.remove(), 3200);
+  node.dataset.message = message;
+  node.dataset.kind = kind;
+  host.appendChild(node);
+  node.dataset.timer = String(setTimeout(() => node.remove(), 3200));
+}
+
+/* ------------------------------------------------------------ 首屏粒子 */
+/* 一片缓慢漂移的星座：节点之间靠近了就连一根发丝线，偶尔有节点吐一圈信号环。
+   只在对话为空的首页跑，有消息就停掉——正文压在会动的背景上很难读。 */
+const chatParticles = {
+  canvas: null,
+  ctx: null,
+  nodes: [],
+  rings: [],
+  width: 0,
+  height: 0,
+  dpr: 1,
+  raf: 0,
+  running: false,
+  reduced: false,
+  palette: { rgb: "88, 101, 242", glow: "124, 92, 255", strength: 1 },
+  pointer: { x: -9999, y: -9999, active: false },
+  nextRingAt: 0,
+  observer: null,
+};
+
+/* 主题色写成 "r, g, b" 三元组存在 CSS 变量里，切换主题时重读一遍即可。 */
+function readParticlePalette() {
+  const style = getComputedStyle(document.documentElement);
+  const read = (name, fallback) => (style.getPropertyValue(name) || "").trim() || fallback;
+  chatParticles.palette = {
+    rgb: read("--particle-rgb", "88, 101, 242"),
+    glow: read("--particle-glow-rgb", "124, 92, 255"),
+    strength: Number(read("--particle-strength", "1")) || 1,
+  };
+}
+
+function particleTargetCount(width, height) {
+  // 面积决定密度，再夹在一个区间里：太稀看不出星座，太密会糊成一片噪点。
+  return Math.max(28, Math.min(92, Math.round((width * height) / 15000)));
+}
+
+function seedParticles() {
+  const { width, height, nodes } = chatParticles;
+  const want = particleTargetCount(width, height);
+  while (nodes.length < want) {
+    nodes.push({
+      x: Math.random() * width,
+      y: Math.random() * height,
+      vx: (Math.random() - 0.5) * 0.26,
+      vy: (Math.random() - 0.5) * 0.26,
+      r: 0.9 + Math.random() * 1.6,
+      a: 0.28 + Math.random() * 0.5,
+      phase: Math.random() * Math.PI * 2,
+      big: Math.random() < 0.13,
+    });
+  }
+  if (nodes.length > want) nodes.length = want;
+}
+
+function resizeParticles() {
+  const p = chatParticles;
+  if (!p.canvas) return;
+  const box = p.canvas.getBoundingClientRect();
+  const width = Math.round(box.width);
+  const height = Math.round(box.height);
+  if (!width || !height) return;
+  // 高分屏按物理像素画，否则线条和圆点会糊。
+  p.dpr = Math.min(window.devicePixelRatio || 1, 2);
+  p.width = width;
+  p.height = height;
+  p.canvas.width = Math.round(width * p.dpr);
+  p.canvas.height = Math.round(height * p.dpr);
+  p.ctx.setTransform(p.dpr, 0, 0, p.dpr, 0, 0);
+  seedParticles();
+}
+
+function stepParticles() {
+  const p = chatParticles;
+  const { width, height, nodes, rings, pointer } = p;
+  for (const node of nodes) {
+    node.x += node.vx;
+    node.y += node.vy;
+    if (node.x < -24) node.x = width + 24; else if (node.x > width + 24) node.x = -24;
+    if (node.y < -24) node.y = height + 24; else if (node.y > height + 24) node.y = -24;
+    // 指针靠近时轻轻吸过去：让背景对「有人在用」这件事有反应。
+    if (pointer.active) {
+      const dx = pointer.x - node.x;
+      const dy = pointer.y - node.y;
+      const distSq = dx * dx + dy * dy;
+      if (distSq < 40000 && distSq > 1) {
+        const dist = Math.sqrt(distSq);
+        const pull = (1 - dist / 200) * 0.16;
+        node.x += (dx / dist) * pull;
+        node.y += (dy / dist) * pull;
+      }
+    }
+  }
+  for (let i = rings.length - 1; i >= 0; i--) {
+    rings[i].r += 0.72;
+    if (rings[i].r >= rings[i].max) rings.splice(i, 1);
+  }
+}
+
+function drawParticles(now) {
+  const p = chatParticles;
+  const { ctx, width, height, nodes, rings, palette } = p;
+  ctx.clearRect(0, 0, width, height);
+
+  // 连线按透明度分 5 档批量描边：一条 stroke 画几百条线，比逐条设样式快一个量级。
+  const linkDist = Math.min(150, Math.max(96, width / 9));
+  const buckets = [[], [], [], [], []];
+  for (let i = 0; i < nodes.length; i++) {
+    const a = nodes[i];
+    for (let j = i + 1; j < nodes.length; j++) {
+      const b = nodes[j];
+      const dx = a.x - b.x;
+      const dy = a.y - b.y;
+      const distSq = dx * dx + dy * dy;
+      if (distSq > linkDist * linkDist) continue;
+      const level = Math.min(4, Math.floor((1 - Math.sqrt(distSq) / linkDist) * 5));
+      buckets[level].push(a.x, a.y, b.x, b.y);
+    }
+  }
+  const alphas = [0.05, 0.09, 0.14, 0.2, 0.27];
+  ctx.lineWidth = 1;
+  for (let level = 0; level < buckets.length; level++) {
+    const segments = buckets[level];
+    if (!segments.length) continue;
+    ctx.strokeStyle = `rgba(${palette.rgb}, ${(alphas[level] * palette.strength).toFixed(3)})`;
+    ctx.beginPath();
+    for (let i = 0; i < segments.length; i += 4) {
+      ctx.moveTo(segments[i], segments[i + 1]);
+      ctx.lineTo(segments[i + 2], segments[i + 3]);
+    }
+    ctx.stroke();
+  }
+
+  // 信号环
+  for (const ring of rings) {
+    const life = 1 - ring.r / ring.max;
+    ctx.strokeStyle = `rgba(${palette.glow}, ${(life * 0.42 * palette.strength).toFixed(3)})`;
+    ctx.beginPath();
+    ctx.arc(ring.x, ring.y, ring.r, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // 节点：大节点额外带一圈辉光
+  for (const node of nodes) {
+    const twinkle = 0.72 + 0.28 * Math.sin(now / 880 + node.phase);
+    const alpha = node.a * twinkle * palette.strength;
+    if (node.big) {
+      const radius = node.r * 6.5;
+      const glow = ctx.createRadialGradient(node.x, node.y, 0, node.x, node.y, radius);
+      glow.addColorStop(0, `rgba(${palette.glow}, ${(alpha * 0.5).toFixed(3)})`);
+      glow.addColorStop(1, `rgba(${palette.glow}, 0)`);
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(node.x, node.y, radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = `rgba(${palette.rgb}, ${alpha.toFixed(3)})`;
+    ctx.beginPath();
+    ctx.arc(node.x, node.y, node.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function tickParticles(now) {
+  const p = chatParticles;
+  if (!p.running) return;
+  // 隔几秒让一个随机大节点吐一圈信号环
+  if (now >= p.nextRingAt) {
+    const hosts = p.nodes.filter((node) => node.big);
+    if (hosts.length) {
+      const host = hosts[Math.floor(Math.random() * hosts.length)];
+      p.rings.push({ x: host.x, y: host.y, r: 2, max: 42 + Math.random() * 44 });
+    }
+    p.nextRingAt = now + 1800 + Math.random() * 2200;
+  }
+  stepParticles();
+  drawParticles(now);
+  p.raf = requestAnimationFrame(tickParticles);
+}
+
+function startChatParticles() {
+  const p = chatParticles;
+  if (!p.canvas || p.running) return;
+  readParticlePalette();
+  resizeParticles();
+  p.running = true;
+  p.nextRingAt = performance.now() + 1200;
+  if (p.reduced) {
+    // 开了「减少动态效果」：只画一帧静止的，不启动动画循环。
+    drawParticles(performance.now());
+    return;
+  }
+  p.raf = requestAnimationFrame(tickParticles);
+}
+
+function stopChatParticles() {
+  const p = chatParticles;
+  if (p.raf) cancelAnimationFrame(p.raf);
+  p.raf = 0;
+  p.running = false;
+  p.rings = [];
+  if (p.ctx) p.ctx.clearRect(0, 0, p.width, p.height);
+}
+
+/* 有消息 / 没选工作区 / 登录卡挡住时都该停掉，别在看不见的地方空烧 CPU。 */
+function syncChatParticles() {
+  const p = chatParticles;
+  if (!p.canvas) return;
+  const app = document.querySelector(".app");
+  const gate = $("authGate");
+  const wanted = Boolean(app)
+    && app.dataset.empty === "true"
+    && app.dataset.workspace !== "none"
+    && Boolean(gate && gate.hidden);
+  if (wanted && !p.running) startChatParticles();
+  else if (!wanted && p.running) stopChatParticles();
+}
+
+function initChatParticles() {
+  const p = chatParticles;
+  p.canvas = $("chatParticles");
+  if (!p.canvas) return;
+  p.ctx = p.canvas.getContext("2d");
+  if (!p.ctx) { p.canvas = null; return; }
+  p.reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  if (typeof ResizeObserver === "function") {
+    p.observer = new ResizeObserver(() => {
+      if (!p.running) return;
+      resizeParticles();
+      if (p.reduced) drawParticles(performance.now());
+    });
+    p.observer.observe(p.canvas);
+  }
+
+  window.matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", (event) => {
+    p.reduced = event.matches;
+    if (!p.running) return;
+    stopChatParticles();
+    startChatParticles();
+  });
+
+  // 切主题只影响取色，重读一遍即可，不用重启循环。
+  new MutationObserver(() => {
+    if (!p.running) return;
+    readParticlePalette();
+    if (p.reduced) drawParticles(performance.now());
+  }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+
+  // 标签页切到后台时停掉，回来再续上。
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      if (p.raf) cancelAnimationFrame(p.raf);
+      p.raf = 0;
+    } else if (p.running && !p.reduced && !p.raf) {
+      p.raf = requestAnimationFrame(tickParticles);
+    }
+  });
+
+  // 指针位置只记最近一次，粒子自己算引力。
+  const track = (event) => {
+    const box = p.canvas.getBoundingClientRect();
+    p.pointer.x = event.clientX - box.left;
+    p.pointer.y = event.clientY - box.top;
+    p.pointer.active = true;
+  };
+  window.addEventListener("pointermove", track, { passive: true });
+  window.addEventListener("pointerleave", () => { p.pointer.active = false; });
+
+  syncChatParticles();
 }
 
 /* ------------------------------------------------------------- markdown */
@@ -263,7 +588,15 @@ function renderMarkdown(source) {
         break;
       }
       const tag = ordered ? "ol" : "ul";
-      html.push(`<${tag}>${items.map((item) => `<li>${inlineMd(item)}</li>`).join("")}</${tag}>`);
+      html.push(`<${tag}>${items.map((item) => {
+        // 任务清单是 Agent 输出的常见形态，渲染成真正的勾选框而不是吞掉方括号。
+        const task = ordered ? null : /^\[([ xX])\]\s+([\s\S]*)$/.exec(item);
+        if (task) {
+          const done = task[1].toLowerCase() === "x";
+          return `<li class="task${done ? " done" : ""}"><span class="task-box" aria-hidden="true"></span>${inlineMd(task[2])}</li>`;
+        }
+        return `<li>${inlineMd(item)}</li>`;
+      }).join("")}</${tag}>`);
       continue;
     }
 
@@ -283,6 +616,7 @@ function renderMarkdown(source) {
 function setEmptyState(empty) {
   const app = document.querySelector(".app");
   if (app) app.dataset.empty = empty ? "true" : "false";
+  syncChatParticles();
 }
 
 function setStageTitle(title, running = false) {

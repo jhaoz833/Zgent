@@ -1,9 +1,14 @@
-/* Zgent · 工作台：计划、工具、文件、验收、轨迹 */
+/* ==========================================================================
+   Zgent · 工作台：计划、工具、文件、验收、轨迹
+   ========================================================================== */
 
 function selectTab(tab) {
   state.tab = tab;
   document.querySelectorAll(".bench-tabs button").forEach((button) => {
-    button.setAttribute("aria-selected", String(button.dataset.tab === tab));
+    const active = button.dataset.tab === tab;
+    button.setAttribute("aria-selected", String(active));
+    // roving tabindex：整组页签只占一个 Tab 站位，组内用方向键移动。
+    button.tabIndex = active ? 0 : -1;
   });
   document.querySelectorAll(".bench-pane").forEach((pane) => {
     pane.hidden = pane.dataset.pane !== tab;
@@ -11,7 +16,30 @@ function selectTab(tab) {
   if (tab === "files") loadFiles();
 }
 
+/* 方向键 / Home / End 在页签组内移动并直接激活，行为和原生 tablist 一致。 */
+function bindBenchTabs() {
+  const tabs = [...document.querySelectorAll(".bench-tabs button")];
+  if (!tabs.length) return;
+  tabs.forEach((button, index) => {
+    button.addEventListener("click", () => selectTab(button.dataset.tab));
+    button.addEventListener("keydown", (event) => {
+      let next = null;
+      if (event.key === "ArrowRight" || event.key === "ArrowDown") next = (index + 1) % tabs.length;
+      else if (event.key === "ArrowLeft" || event.key === "ArrowUp") next = (index - 1 + tabs.length) % tabs.length;
+      else if (event.key === "Home") next = 0;
+      else if (event.key === "End") next = tabs.length - 1;
+      if (next === null) return;
+      event.preventDefault();
+      selectTab(tabs[next].dataset.tab);
+      tabs[next].focus();
+    });
+  });
+  const scrim = $("benchScrim");
+  if (scrim) scrim.addEventListener("click", () => setBenchOpen(false));
+}
+
 function setBenchOpen(open) {
+  const wasOpen = Boolean(state.benchOpen);
   state.benchOpen = Boolean(open);
   const app = document.querySelector(".app");
   if (app) app.dataset.bench = state.benchOpen ? "open" : "closed";
@@ -19,6 +47,9 @@ function setBenchOpen(open) {
   if (toggle) toggle.setAttribute("aria-pressed", String(state.benchOpen));
   try { localStorage.setItem("zgent.bench", state.benchOpen ? "open" : "closed"); } catch { /* ignore */ }
   if (state.benchOpen && state.tab === "files") loadFiles();
+  // 窄屏下面板是浮层，收起后把焦点还给打开它的按钮，否则焦点会留在被隐藏的元素里。
+  // 只在「由开转关」时做：启动时直接 setBenchOpen(false) 不该抢走页面焦点。
+  if (wasOpen && !state.benchOpen && window.matchMedia("(max-width: 1180px)").matches) toggle?.focus();
 }
 
 /* ------------------------------------------------------------------ 意图 */
@@ -37,6 +68,7 @@ function renderIntent(data) {
   if (meta) {
     meta.textContent = analyzing
       ? "分析中…"
+      : status === "steer" ? `${sourceLabel} · 待下一轮校准`
       : latency ? `${sourceLabel} · ${latency}ms` : sourceLabel;
   }
 
@@ -535,7 +567,10 @@ function closeFilePreview() {
 let previewData = null;
 let previewMarkdownRendered = true;
 
-function renderMarkdown(text) {
+/* 预览面板用的精简 Markdown。故意和 app-core.js 的 renderMarkdown 分开：
+   两份都叫 renderMarkdown 时后加载的 app-bench.js 会覆盖前一份，
+   对话消息就会退回这套不支持表格 / 分割线 / 代码块头的渲染器。 */
+function renderPreviewMarkdown(text) {
   const lines = String(text || "").replace(/^\uFEFF/, "").split("\n");
   const out = [];
   let inCode = false;
@@ -653,7 +688,7 @@ function renderPreview(data) {
   previewCopyText = String(data.content || "");
   $("previewMeta").textContent = [...meta, `${lines.length} 行`].join(" · ");
   if (isMarkdown && previewMarkdownRendered) {
-    $("previewBody").innerHTML = renderMarkdown(data.content);
+    $("previewBody").innerHTML = renderPreviewMarkdown(data.content);
     setPreviewNote(data.truncated ? "文件较大，仅预览前 256 KB" : "");
     return;
   }

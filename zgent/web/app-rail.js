@@ -45,9 +45,10 @@ function toggleGroupCollapse(id) {
 function historyItemHtml(item, projectId) {
   const tip = escapeHtml(item.preview || item.title);
   const current = item.id === state.session && projectId === state.project;
-  return `<div class="history-item" data-id="${escapeHtml(item.id)}" data-project="${escapeHtml(projectId)}" data-active="${current}">
+  const running = Boolean(item.running) || state.runs.has(runKey(projectId, item.id));
+  return `<div class="history-item" data-id="${escapeHtml(item.id)}" data-project="${escapeHtml(projectId)}" data-active="${current}" data-running="${running}">
     <button class="history-open" type="button" title="${tip}">
-      <span class="history-title">${escapeHtml(item.title || "新会话")}</span>
+      <span class="history-title">${escapeHtml(item.title || "新会话")}${running ? '<span class="history-run" title="正在生成"></span>' : ""}</span>
       <span class="history-meta">${item.message_count} 条 · ${formatHistoryTime(item.updated_at)}</span>
     </button>
     <div class="history-ops">
@@ -127,7 +128,6 @@ function renderProjects() {
 
 async function activateProject(id) {
   if (!id || id === state.project) return;
-  if (state.busy) { toast("请先停止当前生成，再切换工作区", "bad"); return; }
   try {
     const { response, data } = await apiPost("/api/projects/activate", { id });
     if (!response.ok) throw new Error(data.error || "切换失败");
@@ -157,7 +157,6 @@ let wsPendingNew = false;
 let wsCurrentPath = "";
 
 async function addWorkspace(startNewTask = false) {
-  if (state.busy) { toast("请先停止当前生成", "bad"); return; }
   wsPendingNew = Boolean(startNewTask);
   $("workspaceModal").hidden = false;
   setWsNote("");
@@ -332,7 +331,7 @@ async function renameProject(id, name) {
 }
 
 async function relocateProject(id) {
-  if (state.busy) { toast("请先停止当前生成，再重新定位工作区", "bad"); return; }
+  if (projectRunning(id)) { toast("该工作区还有会话在生成，请先停止", "bad"); return; }
   const current = (state.projects || []).find((project) => project.id === id);
   const next = window.prompt("新的工作区文件夹", current ? current.path : "");
   if (!next || !next.trim()) return;
@@ -360,7 +359,7 @@ async function relocateProject(id) {
 }
 
 async function purgeProject(id) {
-  if (state.busy) { toast("请先停止当前生成，再清理运行时数据", "bad"); return; }
+  if (projectRunning(id)) { toast("该工作区还有会话在生成，请先停止", "bad"); return; }
   if (!window.confirm("只删除该工作区的 .zgent 运行时数据，文件夹内容不会动。继续？")) return;
   try {
     const response = await fetch(`/api/projects/${encodeURIComponent(id)}?purge=1`, { method: "DELETE" });
@@ -429,17 +428,30 @@ async function loadHistory() {
     state.sessionGroups = groups;
     state.history = groups.flatMap((group) =>
       (group.sessions || []).map((item) => ({ ...item, project: group.id, projectName: group.name })));
+    // 服务端已经不再运行的远端会话，别一直留在「运行中」。
+    const runningKeys = new Set();
+    groups.forEach((group) => {
+      (group.sessions || []).forEach((item) => {
+        if (item.running) runningKeys.add(runKey(group.id, item.id));
+      });
+    });
+    for (const key of [...state.remoteRuns]) {
+      if (!runningKeys.has(key) && !state.runs.has(key)) state.remoteRuns.delete(key);
+    }
     state.historyError = false;
   } catch (error) {
     state.historyError = true;
   }
   renderProjects();
+  syncBusyState();
 }
 
 function rememberSession(id) {
   state.session = id;
   try { localStorage.setItem(sessionKey(state.project), id); } catch (error) { /* ignore */ }
   renderHistory();
+  syncBusyState();
+  renderQueue();
 }
 
 function setRailMode(mode) {
@@ -462,7 +474,6 @@ function setRailCollapsed(collapsed) {
 }
 
 async function openSession(id, projectId = state.project) {
-  if (state.busy) { toast("请先停止当前生成", "bad"); return; }
   if (id === state.session && projectId === state.project) { closeHistoryDrawer(); return; }
   try {
     // 会话可能属于别的工作区：先切换活动工作区，再按该工作区取会话。
@@ -532,7 +543,7 @@ function startRename(node, id, projectId = state.project) {
 }
 
 async function deleteSession(id, projectId = state.project) {
-  if (state.busy) { toast("请先停止当前生成", "bad"); return; }
+  if (sessionRunning(id, projectId)) { toast("这个会话还在生成，请先停止", "bad"); return; }
   if (!window.confirm("删除这条会话？此操作不可撤销。")) return;
   try {
     const { response, data } = await apiPost(
@@ -556,7 +567,6 @@ async function deleteSession(id, projectId = state.project) {
 }
 
 async function createNewSession() {
-  if (state.busy) { toast("请先停止当前生成", "bad"); return; }
   try {
     const { response, data } = await apiPost("/api/session");
     if (!response.ok) throw new Error(data.error || "新建失败");
@@ -573,7 +583,6 @@ async function createNewSession() {
 }
 
 async function newSessionInWorkspace(id) {
-  if (state.busy) { toast("请先停止当前生成", "bad"); return; }
   if (id !== state.project) {
     await activateProject(id);
     if (state.project !== id) return;
@@ -609,7 +618,7 @@ async function truncateSession(keep) {
 }
 
 async function forkFrom(record) {
-  if (state.busy) { toast("请先停止当前生成", "bad"); return; }
+  if (sessionRunning(state.session)) { toast("这个会话还在生成，请先停止", "bad"); return; }
   const start = Number(record.index);
   const end = Number(record.end);
   const keep = (Number.isFinite(end) ? end : start) + 1;
@@ -631,7 +640,7 @@ async function forkFrom(record) {
 }
 
 async function regenerate(record) {
-  if (state.busy) { toast("请先停止当前生成", "bad"); return; }
+  if (sessionRunning(state.session)) { toast("这个会话还在生成，请先停止", "bad"); return; }
   const index = Number(record.index);
   if (!Number.isFinite(index)) { toast("这条回复还没落盘，稍后再试", "bad"); return; }
   const source = lastUserMessageBefore(index);
@@ -647,7 +656,7 @@ async function regenerate(record) {
 }
 
 function startEdit(record) {
-  if (state.busy) { toast("请先停止当前生成", "bad"); return; }
+  if (sessionRunning(state.session)) { toast("这个会话还在生成，请先停止", "bad"); return; }
   const index = Number(record.index);
   if (!Number.isFinite(index)) { toast("这条消息还没落盘，稍后再试", "bad"); return; }
   const body = record.wrap.querySelector(".body");

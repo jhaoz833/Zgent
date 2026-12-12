@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from ..config import Config, default_app_dir
-from ..providers.openai_compat import OpenAICompatProvider
+from ..providers import build_provider
 from ..tools.builtin import build_tools
 from ..tools.search import register_search
 from .engine import TaskEngine
@@ -183,7 +183,7 @@ def main(argv: list[str] | None = None) -> int:
         registry = build_offline_registry()
         model_label = "scripted（离线）"
     else:
-        provider = OpenAICompatProvider(config.base_url, config.api_key, config.model, config.temperature)
+        provider = build_provider(config)
         registry = build_tools()
         register_search(registry)
         model_label = config.model

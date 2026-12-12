@@ -4,6 +4,8 @@
 
 ```json
 {
+  "schema": 2,
+  "key_id": "zgent-2026",
   "version": "0.4.1",
   "url": "可选；留空时使用 latest.json 同目录的 Zgent-<版本>-win-x64.zip",
   "sha256": "zip 的 SHA256",
@@ -15,12 +17,25 @@
 }
 ```
 
+清单旁边必须有一份同名 ``latest.json.sig``，用 Ed25519 对 latest.json 的
+**原始字节**签名（发布后不能再改清单，哪怕只是重新格式化）：
+
+```json
+{"schema": 1, "key_id": "zgent-2026", "alg": "ed25519", "signature": "base64"}
+```
+
+公钥内置在 ``zgent/update_keys.py``。打包后的客户端缺少签名、签名不对或
+签名密钥未知时一律拒绝更新（失败关闭）；只有源码运行并显式设置
+``ZGENT_UPDATE_ALLOW_UNSIGNED=1`` 才允许跳过验签。
+
 客户端只替换程序目录，不触碰 ``%LOCALAPPDATA%\\Zgent`` 下的账户、会话和
 工作区数据。更新脚本在新的 Zgent 进程启动后退出，旧目录留作回滚备份。
 """
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import json
 import os
@@ -30,13 +45,14 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
 from typing import Any
 
-from . import __version__
+from . import __version__, update_keys
 
 UPDATE_FILE = "update.json"
 UPDATES_DIR = "updates"
@@ -44,8 +60,11 @@ DEFAULT_CHANNEL = "stable"
 CHANNELS = {"stable", "beta"}
 REQUEST_TIMEOUT = 20.0
 MAX_MANIFEST_BYTES = 256 * 1024
+MAX_SIGNATURE_BYTES = 8 * 1024
 MAX_ARCHIVE_BYTES = 300 * 1024 * 1024
 MAX_EXTRACTED_BYTES = 800 * 1024 * 1024
+SIGNATURE_SUFFIX = ".sig"
+UNSIGNED_ENV = "ZGENT_UPDATE_ALLOW_UNSIGNED"
 
 
 class UpdateError(Exception):
@@ -69,6 +88,64 @@ def _allowed_url(url: str) -> bool:
     if parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "localhost", "::1"}:
         return bool(parsed.netloc)
     return False
+
+
+def signature_url(manifest_url: str) -> str:
+    """``latest.json`` → ``latest.json.sig``；带查询串时后缀插在路径末尾。"""
+    parts = urllib.parse.urlsplit(manifest_url)
+    return urllib.parse.urlunsplit(parts._replace(path=parts.path + SIGNATURE_SUFFIX))
+
+
+def unsigned_allowed() -> bool:
+    """只有源码运行 + 显式开关才接受无签名清单；打包后的客户端永远要求签名。"""
+    if getattr(sys, "frozen", False):
+        return False
+    return os.environ.get(UNSIGNED_ENV, "").strip() == "1"
+
+
+def verify_manifest_signature(
+    raw: bytes,
+    signature: dict[str, Any] | None,
+    keys: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """用内置公钥校验清单原始字节；任何异常路径都抛 ``UpdateError``（失败关闭）。"""
+    if signature is None:
+        raise UpdateError("更新清单缺少签名文件，已拒绝更新")
+    if not isinstance(signature, dict):
+        raise UpdateError("更新清单签名文件格式不正确")
+    if str(signature.get("alg") or "").strip().lower() != "ed25519":
+        raise UpdateError("更新清单签名算法不受支持")
+    key_id = str(signature.get("key_id") or "").strip()
+    if not key_id:
+        raise UpdateError("更新清单签名缺少 key_id")
+    keys = update_keys.PUBLIC_KEYS if keys is None else keys
+    if not keys:
+        raise UpdateError("客户端没有内置更新公钥，已拒绝更新")
+    encoded = keys.get(key_id)
+    if not encoded:
+        raise UpdateError(f"更新清单使用了未知签名密钥（{key_id}），请升级客户端")
+    signature_b64 = str(signature.get("signature") or "").strip()
+    if not signature_b64:
+        raise UpdateError("更新清单签名缺少 signature 字段")
+    try:
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    except ImportError as exc:  # 依赖缺失时同样不能放行
+        raise UpdateError("客户端缺少签名校验组件 cryptography，已拒绝更新") from exc
+    try:
+        public = Ed25519PublicKey.from_public_bytes(base64.b64decode(encoded, validate=True))
+        signature_bytes = base64.b64decode(signature_b64, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise UpdateError("更新清单签名格式不正确") from exc
+    try:
+        public.verify(signature_bytes, raw)
+    except InvalidSignature as exc:
+        raise UpdateError("更新清单签名校验失败，清单可能已被篡改") from exc
+    return {
+        "verified": True,
+        "key_id": key_id,
+        "verified_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }
 
 
 def _sha256_file(path: Path) -> str:
@@ -120,6 +197,9 @@ class Updater:
             "progress": 0,
             "available": None,
             "checked_at": "",
+            "signature_verified": False,
+            "key_id": "",
+            "verified_at": "",
         }
 
     # ------------------------------------------------------------------ 配置
@@ -168,6 +248,9 @@ class Updater:
                         "message": "",
                         "progress": 0,
                         "available": None,
+                        "signature_verified": False,
+                        "key_id": "",
+                        "verified_at": "",
                     })
                 self._config["manifest_url"] = url
             if channel is not None:
@@ -213,6 +296,9 @@ class Updater:
                 "message": "正在检查更新…",
                 "progress": 0,
                 "available": None,
+                "signature_verified": False,
+                "key_id": "",
+                "verified_at": "",
             })
         threading.Thread(target=self._check_worker, name="zgent-update-check", daemon=True).start()
         return self.payload()
@@ -231,13 +317,22 @@ class Updater:
 
     def check(self) -> dict[str, Any]:
         """同步检查，测试与命令行使用。"""
-        self._set(phase="checking", message="正在检查更新…", progress=0, available=None)
+        self._set(
+            phase="checking",
+            message="正在检查更新…",
+            progress=0,
+            available=None,
+            signature_verified=False,
+            key_id="",
+            verified_at="",
+        )
         return self._check_worker()
 
     def _check_worker(self) -> dict[str, Any]:
         try:
             manifest = self._fetch_manifest()
             available = self._manifest_available(manifest)
+            signature = dict(manifest.get("_signature") or {})
             with self._lock:
                 self._manifest = manifest if available else None
                 self._staged_source = None
@@ -250,6 +345,9 @@ class Updater:
                     "progress": 0,
                     "available": available,
                     "checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "signature_verified": bool(signature.get("verified")),
+                    "key_id": str(signature.get("key_id") or ""),
+                    "verified_at": str(signature.get("verified_at") or ""),
                 })
         except UpdateError as exc:
             with self._lock:
@@ -259,6 +357,9 @@ class Updater:
                     "message": str(exc),
                     "progress": 0,
                     "available": None,
+                    "signature_verified": False,
+                    "key_id": "",
+                    "verified_at": "",
                 })
         except Exception as exc:  # 网络栈的异常类型很多，统一兜底
             with self._lock:
@@ -268,6 +369,9 @@ class Updater:
                     "message": f"检查更新失败：{exc}",
                     "progress": 0,
                     "available": None,
+                    "signature_verified": False,
+                    "key_id": "",
+                    "verified_at": "",
                 })
         return self.payload()
 
@@ -277,23 +381,25 @@ class Updater:
             raise UpdateError("还没有配置更新源")
         if not _allowed_url(url):
             raise UpdateError("更新源必须是 HTTPS 地址")
-        request = urllib.request.Request(
-            url,
-            headers={"User-Agent": f"Zgent/{__version__} (Windows)"},
+        raw = self._read_url(url, MAX_MANIFEST_BYTES, "更新清单")
+        if raw is None:  # missing_ok=False 时不会出现，留个兜底
+            raise UpdateError("无法读取更新清单")
+        # 先验签再解析：签名覆盖的是原始字节，校验通过后才信任清单内容。
+        signature = self._fetch_signature(url)
+        verification = (
+            self._unsigned_verification()
+            if signature is None
+            else verify_manifest_signature(raw, signature)
         )
-        try:
-            with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT) as response:
-                raw = response.read(MAX_MANIFEST_BYTES + 1)
-        except Exception as exc:
-            raise UpdateError(f"无法读取更新清单：{exc}") from exc
-        if len(raw) > MAX_MANIFEST_BYTES:
-            raise UpdateError("更新清单太大")
         try:
             data = json.loads(raw.decode("utf-8-sig"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise UpdateError("更新清单不是有效的 JSON") from exc
         if not isinstance(data, dict):
             raise UpdateError("更新清单格式不正确")
+        declared = str(data.get("key_id") or "").strip()
+        if verification["verified"] and declared and declared != verification["key_id"]:
+            raise UpdateError("更新清单声明的签名密钥与签名文件不一致")
         for key in ("version", "sha256"):
             if not str(data.get(key) or "").strip():
                 raise UpdateError(f"更新清单缺少 {key}")
@@ -306,7 +412,61 @@ class Updater:
         if not _allowed_url(download_url):
             raise UpdateError("更新包地址必须是 HTTPS")
         data["url"] = download_url
+        data["_signature"] = verification
         return data
+
+    def _fetch_signature(self, manifest_url: str) -> dict[str, Any] | None:
+        raw = self._read_url(
+            signature_url(manifest_url),
+            MAX_SIGNATURE_BYTES,
+            "更新清单签名",
+            missing_ok=True,
+        )
+        if raw is None:
+            if not unsigned_allowed():
+                raise UpdateError("更新清单缺少签名文件，已拒绝更新")
+            return None
+        try:
+            data = json.loads(raw.decode("utf-8-sig"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise UpdateError("更新清单签名文件不是有效的 JSON") from exc
+        if not isinstance(data, dict):
+            raise UpdateError("更新清单签名文件格式不正确")
+        return data
+
+    def _unsigned_verification(self) -> dict[str, Any]:
+        if not unsigned_allowed():
+            raise UpdateError("更新清单缺少签名文件，已拒绝更新")
+        return {
+            "verified": False,
+            "key_id": "",
+            "verified_at": "",
+            "note": "开发模式：未校验更新清单签名",
+        }
+
+    def _read_url(
+        self,
+        url: str,
+        limit: int,
+        label: str,
+        missing_ok: bool = False,
+    ) -> bytes | None:
+        request = urllib.request.Request(
+            url,
+            headers={"User-Agent": f"Zgent/{__version__} (Windows)"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT) as response:
+                raw = response.read(limit + 1)
+        except urllib.error.HTTPError as exc:
+            if missing_ok and exc.code == 404:
+                return None
+            raise UpdateError(f"无法读取{label}：{exc}") from exc
+        except Exception as exc:
+            raise UpdateError(f"无法读取{label}：{exc}") from exc
+        if len(raw) > limit:
+            raise UpdateError(f"{label}太大")
+        return raw
 
     def _manifest_available(self, manifest: dict[str, Any]) -> dict[str, Any] | None:
         channel = str(self._config.get("channel") or DEFAULT_CHANNEL)

@@ -24,9 +24,8 @@ from .modes import (
     normalize_run_mode,
 )
 from .profile import ProfileStore
+from .providers import build_provider
 from .providers.base import Provider
-from .providers.mock import MockProvider
-from .providers.openai_compat import OpenAICompatProvider
 from .skills import Skill, load_skills
 from .tools.builtin import build_tools
 from .tools.gateway import ToolGateway
@@ -46,18 +45,7 @@ HELP = """命令
 
 
 def _make_provider(config: Config) -> Provider:
-    if config.provider in {"mock", "offline"}:
-        return MockProvider()
-    return OpenAICompatProvider(
-        config.base_url,
-        config.api_key,
-        config.model,
-        config.temperature,
-        timeout=config.timeout,
-        max_tokens=config.max_tokens,
-        include_usage=config.include_usage,
-        send_reasoning_effort=config.send_reasoning_effort,
-    )
+    return build_provider(config)
 
 
 def _terminal_approver(name: str, args: dict) -> bool:

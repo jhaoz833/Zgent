@@ -155,6 +155,9 @@ class OpenAICompatProvider:
         calls: dict[int, dict[str, str]] = {}
         finish_reason: str | None = None
         usage: dict[str, int] | None = None
+        saw_text = False
+        saw_event = False
+        saw_done = False
 
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(self.timeout, connect=15.0)) as client:
@@ -173,11 +176,13 @@ class OpenAICompatProvider:
                             continue
                         raw = line[5:].strip()
                         if raw == "[DONE]":
+                            saw_done = True
                             break
                         try:
                             event = json.loads(raw)
                         except json.JSONDecodeError:
                             continue
+                        saw_event = True
 
                         # 有的服务把 usage 放在最后一个帧里，有的每帧都带。
                         reported = _normalize_usage(event.get("usage"))
@@ -194,6 +199,7 @@ class OpenAICompatProvider:
                             yield Chunk(reasoning=reasoning)
 
                         if delta.get("content"):
+                            saw_text = True
                             yield Chunk(text=delta["content"])
 
                         for part in delta.get("tool_calls") or []:
@@ -209,7 +215,27 @@ class OpenAICompatProvider:
                         if choice.get("finish_reason"):
                             finish_reason = choice["finish_reason"]
         except httpx.HTTPError as exc:
+            # 本地小模型服务（LM Studio / Ollama 等）偶尔在生成中途断开连接。
+            # 已经拿到正文或工具调用时，把断开当作流结束：保留已生成内容，
+            # 不让整轮对话直接失败；一个 chunk 都没收到时才交给重试逻辑。
+            if saw_text or calls:
+                yield Chunk(
+                    tool_calls=_sanitize_tool_calls(calls) if calls else [],
+                    finish_reason="disconnected",
+                    usage=usage,
+                )
+                return
             raise ProviderError(f"连接模型服务失败：{exc}") from exc
+
+        if not saw_event:
+            # 本地服务在模型未加载 / 请求被拒时偶尔回 200 + 空 body。
+            # 把它当成可重试的失败，而不是把空回复当成一次正常完成。
+            raise ProviderError("模型服务没有返回任何数据（模型可能未加载或服务拒绝请求）")
+
+        if finish_reason is None and not saw_done:
+            # 服务既没给 finish_reason 也没给 [DONE] 就结束了流：
+            # 这也是一种中途断开，保留已有内容并明确标记。
+            finish_reason = "disconnected"
 
         if calls:
             yield Chunk(tool_calls=_sanitize_tool_calls(calls), finish_reason=finish_reason, usage=usage)

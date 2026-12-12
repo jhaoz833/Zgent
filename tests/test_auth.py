@@ -61,8 +61,16 @@ def test_setup_mode_register_and_session_gate(tmp_path: Path):
         assert data["authenticated"] is False
 
         # 还没有账户时保持开放：首次设置界面需要读取基础数据。
-        status, _ = _request(client, "GET", base + "/api/bootstrap")
+        status, bootstrap = _request(client, "GET", base + "/api/bootstrap")
         assert status == 200
+        assert bootstrap["model_configured"] is False
+
+        # 首次引导的第二步靠这个标记判断模型是否配置过。
+        (tmp_path / "app").mkdir(exist_ok=True)
+        (tmp_path / "app" / "model.json").write_text("{}", encoding="utf-8")
+        status, settings = _request(client, "GET", base + "/api/settings")
+        assert status == 200
+        assert settings["model_configured"] is True
 
         status, data = _register(client, base, "Owner@Example.com")
         assert status == 200

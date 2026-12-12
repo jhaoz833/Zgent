@@ -321,7 +321,13 @@ CONTEXT_ERROR_MARKERS = (
     "max_tokens is too large",
     "too many tokens",
     "reduce the length",
+    "prompt is too long",
+    "context size",
+    "available context",
+    "exceeds the context",
+    "n_ctx",
     "上下文过长",
+    "超出上下文",
     "token 超限",
 )
 

@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zgent 在线版 · 网页对话</title>
+<meta name="description" content="在浏览器里和 Zgent 对话：意图实时可见，工具调用、审批与结果都发生在对话里。直连任意 OpenAI 兼容接口，密钥加密后只留在本机。">
+<meta name="color-scheme" content="dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src *; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
+<link rel="icon" href="assets/zgent-icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="app.css">
+</head>
+<body class="locked">
+
+<!-- 本地账户：密码派生密钥，API Key 只以密文保存 -->
+<div class="auth" id="auth" hidden>
+  <div class="auth-card">
+    <div class="auth-brand">
+      <img src="assets/zgent-icon.svg" alt="">
+      <b>Zgent</b>
+      <span class="badge">在线版</span>
+    </div>
+    <h2 id="authTitle">登录</h2>
+    <p class="auth-sub" id="authSub">账号只存在这台浏览器；API Key 用你的密码加密保存。</p>
+    <form id="authForm">
+      <label class="auth-field">
+        <span>邮箱</span>
+        <input id="authEmail" type="email" autocomplete="username" placeholder="you@example.com" required>
+      </label>
+      <label class="auth-field">
+        <span>密码</span>
+        <input id="authPassword" type="password" autocomplete="current-password" minlength="8" placeholder="至少 8 位" required>
+      </label>
+      <label class="auth-field" id="authConfirmRow" hidden>
+        <span>确认密码</span>
+        <input id="authConfirm" type="password" autocomplete="new-password" minlength="8" placeholder="再输入一次">
+      </label>
+      <div class="auth-error" id="authError" hidden></div>
+      <button class="auth-submit" id="authSubmit" type="submit">登录</button>
+    </form>
+    <button class="auth-switch" id="authSwitch" type="button">还没有账号？创建账户</button>
+    <p class="auth-note">密码不会保存，只用于派生解密密钥；换浏览器或清缓存后账号与密钥无法恢复。</p>
+  </div>
+</div>
+
+<div class="app" id="app">
+  <aside class="rail" id="rail">
+    <div class="rail-head">
+      <a class="brand" href="https://zgent.traesite.cn/" title="返回介绍页">
+        <img src="assets/zgent-icon.svg" alt="">
+        Zgent
+        <span class="badge">在线版</span>
+      </a>
+    </div>
+
+    <button class="new-chat" id="btnNewChat" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 5v14M5 12h14"/></svg>
+      开启新对话
+    </button>
+
+    <div class="rail-list" id="sessionList"></div>
+
+    <div class="rail-user" id="railUser">
+      <div class="avatar" id="userAvatar">Z</div>
+      <div class="user-meta">
+        <b id="userEmail">—</b>
+        <span>本地账号</span>
+      </div>
+      <button class="btn-icon" id="btnUserMenu" type="button" aria-label="账户菜单">⋯</button>
+    </div>
+    <div class="user-pop" id="userPop" hidden>
+      <button type="button" data-user="settings">系统设置</button>
+      <button type="button" data-user="clear">清空当前对话</button>
+      <button type="button" data-user="export">导出数据</button>
+      <button type="button" data-user="logout" class="danger">退出登录</button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="main-top">
+      <button class="btn-icon mobile-only" id="btnRail" type="button" aria-label="打开会话栏">≡</button>
+      <span class="spacer"></span>
+      <button class="ghost-chip" id="btnIntent" type="button">
+        <span class="dot"></span>意图
+      </button>
+    </div>
+
+    <div class="chat" id="chatScroll">
+      <div class="chat-inner" id="chatInner"></div>
+    </div>
+
+    <div class="composer">
+      <div class="composer-inner">
+        <div class="box" id="composerBox">
+          <textarea id="input" rows="1" placeholder="给 Zgent 发送消息"></textarea>
+          <div class="box-foot">
+            <button class="provider-mini" id="providerPill" type="button" title="模型与服务商设置">
+              <span class="dot" id="providerDot"></span>
+              <span id="providerText">未配置模型</span>
+            </button>
+            <span class="spacer"></span>
+            <button class="send stop" id="btnStop" type="button" hidden>停止</button>
+            <button class="send" id="btnSend" type="button" aria-label="发送">↑</button>
+          </div>
+        </div>
+        <div class="composer-hint">Enter 发送 · Shift+Enter 换行 · 密钥用账号密码加密后只存在本机</div>
+      </div>
+    </div>
+  </main>
+
+  <aside class="side" id="side">
+    <div class="side-head">
+      <b>意图</b>
+      <button class="btn-icon" id="btnSideClose" type="button" aria-label="关闭">×</button>
+    </div>
+    <div class="panes" id="panes">
+      <section class="pane on" data-pane="intent">
+        <div class="empty">还没有读数。<br>发送一条消息后，这里会出现意图摘要、把握度与需要澄清的歧义。</div>
+      </section>
+    </div>
+  </aside>
+</div>
+
+<div class="scrim" id="scrim" hidden></div>
+
+<!-- 设置 -->
+<div class="modal" id="settingsModal" hidden>
+  <div class="modal-card wide" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+    <div class="modal-head">
+      <b id="settingsTitle">设置</b>
+      <span class="muted">账户、通用偏好与模型服务都收在这里</span>
+      <button class="btn-icon" id="btnSettingsClose" type="button" aria-label="关闭">×</button>
+    </div>
+    <div class="set-tabs" id="setTabs">
+      <button type="button" data-settab="account" class="on">账户</button>
+      <button type="button" data-settab="general">通用</button>
+      <button type="button" data-settab="model">模型</button>
+      <button type="button" data-settab="advanced">高级</button>
+    </div>
+    <div class="modal-body">
+      <section class="set-pane on" data-setpane="account">
+        <div class="account-card">
+          <span class="account-avatar" id="setAccountAvatar">Z</span>
+          <div class="account-meta">
+            <b id="setAccountEmail">—</b>
+            <span>本地账号 · API Key 用密码派生密钥加密</span>
+          </div>
+          <span class="tag-ok">本地</span>
+        </div>
+        <div class="set-actions">
+          <button class="btn-ghost" id="btnChangePassword" type="button">修改密码</button>
+          <button class="btn-ghost danger" id="btnLogout" type="button">退出登录</button>
+        </div>
+        <form class="password-form" id="passwordForm" hidden>
+          <label class="field">
+            <span>当前密码</span>
+            <input id="pwCurrent" type="password" autocomplete="current-password">
+          </label>
+          <label class="field">
+            <span>新密码</span>
+            <input id="pwNext" type="password" autocomplete="new-password" placeholder="至少 8 位">
+          </label>
+          <label class="field">
+            <span>确认新密码</span>
+            <input id="pwConfirm" type="password" autocomplete="new-password">
+          </label>
+          <p class="hint" id="pwHint" hidden></p>
+          <div class="set-actions">
+            <button class="btn-primary" id="btnPwSave" type="button">保存新密码</button>
+            <button class="btn-ghost" id="btnPwCancel" type="button">取消</button>
+          </div>
+        </form>
+        <p class="note">密码不会保存，只用于派生解密密钥。修改密码会用新密钥重新加密本机保存的 API Key。</p>
+      </section>
+
+      <section class="set-pane" data-setpane="general">
+        <div class="grid2">
+          <label class="field">
+            <span>默认权限</span>
+            <select id="setDefaultPerm">
+              <option value="ask">每次询问</option>
+              <option value="smart">智能授权</option>
+              <option value="auto">全部放行</option>
+              <option value="readonly">只读模式</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>默认推理档位</span>
+            <select id="setDefaultEffort">
+              <option value="low">低</option>
+              <option value="medium">中</option>
+              <option value="high">高</option>
+              <option value="xhigh">极高</option>
+              <option value="max">最高</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>默认运行模式</span>
+            <select id="setDefaultMode">
+              <option value="act">执行</option>
+              <option value="plan">计划（只读）</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>对话字号（px）</span>
+            <input id="setFontSize" type="number" min="12" max="20" step="1" value="14">
+          </label>
+          <label class="field">
+            <span>语言</span>
+            <select disabled><option>中文</option></select>
+          </label>
+        </div>
+        <p class="note">这些是网页版的默认行为；与桌面端同一套语义，按浏览器本地保存。</p>
+      </section>
+
+      <section class="set-pane" data-setpane="model">
+        <section class="set-sec">
+          <h4>服务商</h4>
+          <div class="preset-row" id="presets"></div>
+          <div class="grid2">
+            <label class="field">
+              <span>Base URL</span>
+              <input id="setBaseUrl" type="text" spellcheck="false" placeholder="https://api.deepseek.com/v1">
+            </label>
+            <label class="field">
+              <span>API Key</span>
+              <div class="input-row">
+                <input id="setApiKey" type="password" spellcheck="false" placeholder="sk-...">
+                <button class="mini" id="btnShowKey" type="button">显示</button>
+              </div>
+            </label>
+            <label class="field">
+              <span>模型</span>
+              <div class="input-row">
+                <input id="setModel" type="text" spellcheck="false" list="modelList" placeholder="deepseek-chat">
+                <button class="mini" id="btnFetchModels" type="button">拉取</button>
+              </div>
+              <datalist id="modelList"></datalist>
+            </label>
+            <label class="field">
+              <span>温度</span>
+              <input id="setTemp" type="number" step="0.1" min="0" max="2" value="0.6">
+            </label>
+            <label class="field">
+              <span>最大输出 token（0 为不限制）</span>
+              <input id="setMaxTokens" type="number" step="256" min="0" value="4096">
+            </label>
+            <label class="field">
+              <span>独立验收模型（留空用上面的模型）</span>
+              <input id="setReviewModel" type="text" spellcheck="false" placeholder="可留空">
+            </label>
+          </div>
+          <div class="set-actions">
+            <button class="btn-ghost" id="btnTestConn" type="button">测试连接</button>
+            <span class="hint" id="testResult">向 Base URL 请求 /models，确认地址、密钥与网络都通。</span>
+          </div>
+          <label class="checkline">
+            <input type="checkbox" id="setEffortPass">
+            <span>把推理档位透传为 <code>reasoning_effort</code>（仅对支持的模型有效）</span>
+          </label>
+          <div class="hintbar" id="corsHint" hidden>
+            当前服务可能不允许浏览器跨域调用（CORS）。本地 Ollama 可设 <code>OLLAMA_ORIGINS=*</code>；云端服务一般已允许。
+          </div>
+        </section>
+
+        <section class="set-sec">
+          <h4>模型参数</h4>
+          <div class="grid4">
+            <label class="field">
+              <span>上下文预算</span>
+              <input id="setCtx" type="number" step="1000" min="2000" value="12000">
+            </label>
+            <label class="field">
+              <span>意图超时（秒）</span>
+              <input id="setIntentTimeout" type="number" step="1" min="3" value="15">
+            </label>
+          </div>
+          <label class="checkline">
+            <input type="checkbox" id="setIntentPanel" checked>
+            <span>启用意图面板（规则版即时出，模型版随后覆盖）</span>
+          </label>
+        </section>
+      </section>
+
+      <section class="set-pane" data-setpane="advanced">
+        <section class="set-sec">
+          <h4>联网与抓取</h4>
+          <div class="grid2">
+            <label class="field">
+              <span>抓取代理前缀（可选）</span>
+              <input id="setFetchProxy" type="text" spellcheck="false" placeholder="https://r.jina.ai/">
+            </label>
+            <label class="field">
+              <span>搜索端点（SearXNG JSON，可选）</span>
+              <input id="setSearchApi" type="text" spellcheck="false" placeholder="https://searx.example/search">
+            </label>
+          </div>
+        </section>
+
+        <section class="set-sec">
+          <h4>数据</h4>
+          <div class="danger-row">
+            <button class="btn-ghost" id="btnExportAll" type="button">导出全部数据</button>
+            <button class="btn-ghost" id="btnImportAll" type="button">导入数据</button>
+            <button class="btn-ghost danger" id="btnWipe" type="button">清空本机数据</button>
+            <input id="importFile" type="file" accept="application/json" hidden>
+          </div>
+          <p class="note">会话与设置只保存在本浏览器；导出文件不含 API Key。换浏览器或清缓存会丢，换设备请用导出／导入。</p>
+        </section>
+
+        <section class="set-sec">
+          <h4>隐私</h4>
+          <p class="note">API Key 用当前账号密码派生的密钥（PBKDF2 + AES-GCM）加密后保存在本机；页面已移除第三方统计脚本并启用 CSP。解锁期间页面脚本仍可能读取内存中的密钥，请勿在不可信页面输入密钥。</p>
+        </section>
+      </section>
+    </div>
+    <div class="modal-foot">
+      <span class="hint" id="settingsHint"></span>
+      <button class="btn-primary" id="btnSaveSettings" type="button">保存</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast-wrap" id="toasts"></div>
+
+<script type="module" src="ui.js"></script>
+</body>
+</html>

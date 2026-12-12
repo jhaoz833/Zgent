@@ -187,6 +187,15 @@ def write_default_update_config(onefile: bool, manifest_url: str, channel: str) 
     return target
 
 
+def active_key_id() -> str:
+    """更新公钥的 key_id 来自 zgent/update_keys.py（由 gen_update_key.py 写入）。"""
+    try:
+        from zgent.update_keys import ACTIVE_KEY_ID
+    except ImportError:
+        return ""
+    return str(ACTIVE_KEY_ID or "").strip()
+
+
 def write_update_manifest(
     archive: Path,
     version: str,
@@ -194,6 +203,7 @@ def write_update_manifest(
     notes: str = "",
     min_version: str = "",
     channel: str = "stable",
+    key_id: str = "",
 ) -> Path:
     """生成可直接上传到 GitHub Releases 的 latest.json。"""
     if not release_url:
@@ -203,6 +213,8 @@ def write_update_manifest(
                 f"https://github.com/{repo}/releases/download/v{version}/{archive.name}"
             )
     payload = {
+        "schema": 2,
+        "key_id": key_id or active_key_id(),
         "version": version,
         "url": release_url,
         "sha256": sha256_file(archive),
@@ -220,6 +232,21 @@ def write_update_manifest(
     return target
 
 
+def publish_icon(target: Path) -> Path | None:
+    """把多尺寸 ico 放到 exe 旁边，供快捷方式引用。
+
+    exe 内嵌的图标在打包时就固化了，换图标等于要重新打包。把 ico 单独摆一份在
+    exe 同目录，install-shortcut.ps1 会优先用它，于是「换图标」只要替换这个文件
+    再重跑一次快捷方式脚本，不用等几分钟的重新打包。
+    """
+    source = ROOT / "zgent" / "web" / "icon.ico"
+    if not source.is_file():
+        return None
+    destination = target.parent / "Zgent.ico"
+    shutil.copyfile(source, destination)
+    return destination
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="构建 Zgent Windows 桌面版")
     parser.add_argument("--onefile", action="store_true", help="打包成单个 exe")
@@ -232,6 +259,11 @@ def main() -> int:
     parser.add_argument("--notes", default="", help="更新说明，写入 latest.json")
     parser.add_argument("--min-version", default="", help="低于该版本的用户会被标记为必须更新")
     parser.add_argument("--channel", default="stable", choices=["stable", "beta"], help="更新渠道")
+    parser.add_argument(
+        "--key-id",
+        default="",
+        help="更新清单的签名密钥 ID；留空取 zgent/update_keys.py 的 ACTIVE_KEY_ID",
+    )
     args = parser.parse_args()
 
     version = read_version()
@@ -245,6 +277,12 @@ def main() -> int:
         print(f"\n构建产物缺失：{target}")
         return 1
     print(f"\n构建完成：{target}（{target.stat().st_size / 1048576:.1f} MB）")
+
+    icon = publish_icon(target)
+    if icon:
+        print(f"快捷方式图标：{icon}（换图标只需替换它并重跑 install-shortcut.bat）")
+    else:
+        print("提示：没找到 zgent/web/icon.ico，快捷方式会退回 exe 内嵌图标。")
 
     update_source = args.update_source.strip()
     if not update_source:
@@ -285,11 +323,16 @@ def main() -> int:
             notes=args.notes,
             min_version=args.min_version,
             channel=args.channel,
+            key_id=args.key_id,
         )
         print(f"更新清单：{manifest}")
-        if not json.loads(manifest.read_text(encoding="utf-8")).get("url"):
+        manifest_data = json.loads(manifest.read_text(encoding="utf-8"))
+        if not manifest_data.get("url"):
             print("提示：清单没有单独下载地址，客户端会使用同目录下的同名 zip；")
             print("      上传 Release 时把 zip 和 latest.json 放在一起即可。")
+        if not manifest_data.get("key_id"):
+            print("提示：还没有配置更新签名密钥，发布流水线会在签名步骤失败；")
+            print("      先运行 python scripts/gen_update_key.py --install-public")
 
     if args.install:
         print("\n创建桌面快捷方式 ...")
