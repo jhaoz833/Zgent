@@ -220,6 +220,9 @@ jobs:
     if: github.event_name == 'push' || inputs.tag != ''
     runs-on: ubuntu-latest
     steps:
+      # 需要仓库里的 CHANGELOG.md 来生成 Release 说明。
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -228,7 +231,33 @@ jobs:
       - name: 列出待发布文件
         run: ls -lh artifacts
 
-      - name: 创建 Release
+      - name: 从 CHANGELOG 生成本次 Release 说明
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          python - <<'PY'
+          import os, pathlib, re
+
+          tag = "v" + os.environ["TAG"].strip().lstrip("v")
+          version = tag.lstrip("v")
+          changelog = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          match = re.search(
+              rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|\Z)",
+              changelog,
+              re.M | re.S,
+          )
+          body = match.group(1).strip() if match else ""
+          if not body:
+              body = f"Zgent {version} 发布，详见 CHANGELOG。"
+          body += (
+              f"\n\n---\n\n**完整变更**："
+              f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/commits/{tag}\n"
+          )
+          pathlib.Path("release-notes.md").write_text(body, encoding="utf-8")
+          print(f"release-notes.md: {len(body)} 字符")
+          PY
+
+      - name: 创建或更新 Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
@@ -238,15 +267,15 @@ jobs:
             echo "::error::缺少 latest.json.sig，拒绝发布未签名的更新清单"
             exit 1
           fi
-          # 这个 job 不 checkout 代码，gh 无法从 git remote 推断仓库，必须显式 --repo。
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" artifacts/* --repo "$GITHUB_REPOSITORY" --clobber
-            echo "Release $TAG 已存在，产物已覆盖上传"
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md
+            echo "Release $TAG 已存在，产物与说明已更新"
           else
             gh release create "$TAG" \
               --repo "$GITHUB_REPOSITORY" \
               --title "Zgent $TAG" \
-              --generate-notes \
+              --notes-file release-notes.md \
               artifacts/*
             echo "Release 已创建：$TAG"
           fi

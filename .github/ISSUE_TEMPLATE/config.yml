@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 安全漏洞
+    url: https://github.com/jhaoz833/Zgent/security/advisories/new
+    about: 请走私密报告，不要在 issue 里公开漏洞细节
+  - name: 下载最新版本
+    url: https://github.com/jhaoz833/Zgent/releases/latest
+    about: Windows 桌面版与更新清单都在 Release 页面

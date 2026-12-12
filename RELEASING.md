@@ -29,9 +29,10 @@ Zgent 用 **Git 标签驱动**的发布：打一个 `v*` 标签，GitHub Actions
 ## 发一个版本
 
 ```bash
-# 1. 改版本号（两处要一致）
+# 1. 改版本号（三处要一致）
 #    zgent/__init__.py 的 __version__
 #    pyproject.toml 的 version
+#    CHANGELOG.md 新增 ## [<版本>] — <日期> 段落（会直接作为 Release 说明）
 # 2. 提交
 git add -A && git commit -m "release: v0.3.0"
 # 3. 打标签并推送
@@ -46,7 +47,7 @@ git push origin master --tags
 | `desktop-windows` | `Zgent-<版本>-win-x64.zip` + `latest.json`（PyInstaller 打包 + **自检通过**才产出） |
 | `sign-manifest` | `latest.json.sig`（Ed25519 签名，用环境 `release-signing` 里的私钥） |
 | `sdist-wheel` | `zgent_harness-<版本>-tar.gz` 与 `zgent_harness-<版本>-py3-none-any.whl` |
-| `publish` | 把上面所有文件挂到 GitHub Release，并自动生成 Release Notes |
+| `publish` | 把上面所有文件挂到 GitHub Release，并用 CHANGELOG 对应版本的段落生成 Release Notes |
 | `verify-release` | 回下载 Release 上的 `latest.json` / `.sig`，用客户端同款逻辑验签 |
 
 构建会自动生成三个更新文件：
@@ -57,6 +58,8 @@ git push origin master --tags
   `https://github.com/jhaoz833/Zgent/releases/latest/download/latest.json` 检查更新。
 
 流水线会**先按标签同步版本号**再构建，所以打标签前忘了改 `__init__.py` 也不会出错。
+Release 说明取自 `CHANGELOG.md` 里 `## [<版本>]` 那一段；打标签前把该段落写好，
+否则说明里只剩一条提交链接。
 
 发布完去 <https://github.com/jhaoz833/Zgent/releases> 确认 zip、`latest.json` 都能下载即可。
 `latest.json` 必须和 zip 放在同一个 Release 里，否则客户端检查更新会失败。

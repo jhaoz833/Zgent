@@ -1,0 +1,72 @@
+name: Bug 报告
+description: 功能异常、崩溃、界面错误
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交前请先搜索已有 issue。安全问题请按 [SECURITY.md](https://github.com/jhaoz833/Zgent/blob/master/SECURITY.md) 走私密渠道，不要公开细节。
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 发生了什么
+      description: 现象、报错文案或截图
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 打开……
+        2. 点击……
+        3. 看到……
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望行为
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版本
+      description: 设置页显示的版本号，或对应的 tag / commit
+      placeholder: 0.5.0
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: 运行方式
+      options:
+        - Windows 桌面版（Release zip）
+        - 源码运行（pip install -e）
+        - Web 版 / 命令行
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: 系统
+      placeholder: Windows 11 23H2 / macOS 14 / Ubuntu 24.04
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志
+      description: 桌面版日志在 `%LOCALAPPDATA%\Zgent\logs\zgent.log`；贴之前请删掉密钥、邮箱等隐私信息
+      render: text
+    validations:
+      required: false
+  - type: input
+    id: model
+    attributes:
+      label: 使用的模型服务
+      description: 本地 LM Studio / DeepSeek / OpenRouter 等，以及模型名
+    validations:
+      required: false

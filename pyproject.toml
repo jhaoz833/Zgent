@@ -25,6 +25,12 @@ classifiers = [
   "Topic :: Software Development :: Libraries :: Application Frameworks",
 ]
 
+[project.urls]
+Homepage = "https://github.com/jhaoz833/Zgent"
+Repository = "https://github.com/jhaoz833/Zgent"
+Issues = "https://github.com/jhaoz833/Zgent/issues"
+Changelog = "https://github.com/jhaoz833/Zgent/blob/master/CHANGELOG.md"
+
 [project.optional-dependencies]
 test = ["pytest>=8"]
 desktop = ["pywebview>=5.0"]
