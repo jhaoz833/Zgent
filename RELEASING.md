@@ -46,8 +46,8 @@ git push origin master --tags
 | --- | --- |
 | `desktop-windows` | `Zgent-<版本>-win-x64.zip` + `latest.json`（PyInstaller 打包 + **自检通过**才产出） |
 | `sign-manifest` | `latest.json.sig`（Ed25519 签名，用环境 `release-signing` 里的私钥） |
-| `sdist-wheel` | `zgent_harness-<版本>-tar.gz` 与 `zgent_harness-<版本>-py3-none-any.whl` |
-| `publish` | 把上面所有文件挂到 GitHub Release，并用 CHANGELOG 对应版本的段落生成 Release Notes |
+| `sdist-wheel` | 构建 sdist / wheel，校验打包元数据（**不挂到 Release**，PyPI 尚未启用） |
+| `publish` | 只把 Windows zip、`latest.json`、`latest.json.sig` 挂到 Release，并清掉旧版本遗留的其他资产 |
 | `verify-release` | 回下载 Release 上的 `latest.json` / `.sig`，用客户端同款逻辑验签 |
 
 构建会自动生成三个更新文件：
@@ -63,6 +63,8 @@ Release 说明取自 `CHANGELOG.md` 里 `## [<版本>]` 那一段；打标签前
 
 发布完去 <https://github.com/jhaoz833/Zgent/releases> 确认 zip、`latest.json` 都能下载即可。
 `latest.json` 必须和 zip 放在同一个 Release 里，否则客户端检查更新会失败。
+Release 资产只保留三样：Windows zip、`latest.json`、`latest.json.sig`；后两个是自动更新
+用的，不要删，也不要让别的文件混进来（发布流水线会自动清掉多余资产）。
 
 ## 更新清单签名（一次性准备）
 

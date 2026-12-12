@@ -249,6 +249,13 @@ jobs:
           body = match.group(1).strip() if match else ""
           if not body:
               body = f"Zgent {version} 发布，详见 CHANGELOG。"
+          # 普通用户只需要一个下载入口，清单与签名是自动更新用的，必须留在 Release 里。
+          hint = (
+              f"> **下载**：Windows 用户只需要下载 `Zgent-{version}-win-x64.zip`；"
+              "`latest.json` / `latest.json.sig` 是应用内自动更新用的清单和签名，"
+              "不需要手动下载。\n\n"
+          )
+          body = hint + body
           body += (
               f"\n\n---\n\n**完整变更**："
               f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/commits/{tag}\n"
@@ -268,7 +275,19 @@ jobs:
             exit 1
           fi
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" artifacts/* --repo "$GITHUB_REPOSITORY" --clobber
+            # 只保留一个用户可见的下载入口：清掉历史遗留的 wheel / sdist 等资产。
+            gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' |
+              while IFS= read -r asset; do
+                case "$asset" in
+                  latest.json|latest.json.sig|Zgent-*.zip) ;;
+                  *) gh release delete-asset "$TAG" "$asset" --repo "$GITHUB_REPOSITORY" --yes ;;
+                esac
+              done
+            gh release upload "$TAG" \
+              artifacts/latest.json \
+              artifacts/latest.json.sig \
+              artifacts/Zgent-*.zip \
+              --repo "$GITHUB_REPOSITORY" --clobber
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md
             echo "Release $TAG 已存在，产物与说明已更新"
           else
@@ -276,7 +295,9 @@ jobs:
               --repo "$GITHUB_REPOSITORY" \
               --title "Zgent $TAG" \
               --notes-file release-notes.md \
-              artifacts/*
+              artifacts/latest.json \
+              artifacts/latest.json.sig \
+              artifacts/Zgent-*.zip
             echo "Release 已创建：$TAG"
           fi
 
