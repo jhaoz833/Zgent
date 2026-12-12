@@ -261,39 +261,42 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install "cryptography>=42"
 
-      - name: 下载 Release 资产并用客户端同款逻辑验签
+      - name: 下载 Release 上的清单与签名
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          TAG="v${TAG#v}"
+          mkdir -p verify
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            if gh release download "$TAG" \
+              --pattern "latest.json" \
+              --pattern "latest.json.sig" \
+              --dir verify --clobber; then
+              break
+            fi
+            if [ "$attempt" = "10" ]; then
+              echo "::error::无法从 Release 下载 latest.json / latest.json.sig"
+              exit 1
+            fi
+            echo "第 $attempt 次下载失败，等待 Release 资产就绪……"
+            sleep 6
+          done
+          ls -l verify
+
+      - name: 用客户端同款逻辑验签
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
-          REPO: ${{ github.repository }}
         run: |
           python - <<'PY'
-          import json, os, sys, time, urllib.request
+          import json, os, pathlib, sys
 
           from zgent.updater import verify_manifest_signature
 
           tag = "v" + os.environ["TAG"].strip().lstrip("v")
-          base = f"https://github.com/{os.environ['REPO']}/releases/download/{tag}"
-
-          def fetch(name):
-              request = urllib.request.Request(
-                  f"{base}/{name}", headers={"User-Agent": "zgent-release-check"}
-              )
-              with urllib.request.urlopen(request, timeout=30) as response:
-                  return response.read()
-
-          last = None
-          for attempt in range(10):
-              try:
-                  raw = fetch("latest.json")
-                  document = json.loads(fetch("latest.json.sig"))
-                  break
-              except Exception as exc:  # Release 资产刚上传时 CDN 可能还没就绪
-                  last = exc
-                  print(f"第 {attempt + 1} 次下载失败：{exc}")
-                  time.sleep(6)
-          else:
-              sys.exit(f"无法从 Release 下载 latest.json / latest.json.sig：{last}")
-
+          base = pathlib.Path("verify")
+          raw = (base / "latest.json").read_bytes()
+          document = json.loads((base / "latest.json.sig").read_text(encoding="utf-8"))
           result = verify_manifest_signature(raw, document)
           manifest = json.loads(raw)
           if str(manifest.get("version")) != tag.lstrip("v"):
