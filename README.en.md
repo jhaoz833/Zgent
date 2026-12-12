@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
 
-[Website](https://jhaoz833.github.io/Zgent/zgent-intro.en.html) · [中文](README.md) · [Download](https://github.com/jhaoz833/Zgent/releases/latest) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md)
+[Website](https://jhaoz833.github.io/Zgent/zgent-intro.en.html) · [Live demo](https://jhaoz833.github.io/Zgent/online/) · [中文](README.md) · [Download](https://github.com/jhaoz833/Zgent/releases/latest) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md)
 
 **A lightweight agent harness: reliability lives in the runtime, not in the model.**
 

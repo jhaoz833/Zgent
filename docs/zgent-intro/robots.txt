@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://jhaoz833.github.io/Zgent/sitemap.xml

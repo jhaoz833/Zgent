@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>页面不存在 · Zgent</title>
+<meta name="robots" content="noindex">
+<link rel="icon" href="/Zgent/assets/zgent-icon.svg" type="image/svg+xml">
+<style>
+  :root {
+    --bg: #090a0d;
+    --surface: #12151b;
+    --ink: #f4f5f7;
+    --muted: #a0a7b4;
+    --faint: #6d7482;
+    --rule: #23262e;
+    --accent: #93a9ff;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans SC", "Helvetica Neue", Arial, sans-serif;
+    line-height: 1.6;
+  }
+  .wrap { width: 100%; max-width: 520px; }
+  .code {
+    font-family: "SFMono-Regular", Consolas, monospace;
+    font-size: 13px;
+    letter-spacing: .18em;
+    color: var(--faint);
+    margin: 0 0 20px;
+  }
+  h1 {
+    font-size: 30px;
+    line-height: 1.3;
+    font-weight: 500;
+    margin: 0 0 14px;
+    letter-spacing: -.01em;
+  }
+  h1 em { font-style: normal; color: var(--accent); }
+  p { margin: 0 0 28px; color: var(--muted); font-size: 15px; }
+  .actions { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 36px; }
+  a.btn {
+    display: inline-flex;
+    align-items: center;
+    height: 42px;
+    padding: 0 20px;
+    border-radius: 10px;
+    border: 1px solid var(--rule);
+    background: var(--surface);
+    color: var(--ink);
+    text-decoration: none;
+    font-size: 14px;
+    transition: border-color .2s ease;
+  }
+  a.btn:hover { border-color: var(--accent); }
+  a.btn.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #0b0d14;
+    font-weight: 500;
+  }
+  .foot {
+    padding-top: 20px;
+    border-top: 1px solid var(--rule);
+    font-size: 13px;
+    color: var(--faint);
+  }
+  .foot a { color: var(--muted); text-decoration: none; }
+  .foot a:hover { color: var(--ink); }
+</style>
+</head>
+<body>
+<main class="wrap">
+  <p class="code">404 · NOT FOUND</p>
+  <h1>这个地址没有内容，<br><em>但东西都还在。</em></h1>
+  <p>链接可能已经过期，或者路径写错了。回到首页，或者直接看仓库。</p>
+  <div class="actions">
+    <a class="btn primary" href="https://jhaoz833.github.io/Zgent/">回到首页</a>
+    <a class="btn" href="https://github.com/jhaoz833/Zgent">GitHub 仓库</a>
+    <a class="btn" href="https://github.com/jhaoz833/Zgent/releases/latest">下载最新版</a>
+  </div>
+  <div class="foot">
+    Zgent · 本地运行的 Agent 工作台 ·
+    <a href="https://jhaoz833.github.io/Zgent/zgent-intro.en.html">English</a>
+  </div>
+</main>
+</body>
+</html>

@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
 
-[官网](https://jhaoz833.github.io/Zgent/) · [English](README.en.md) · [下载](https://github.com/jhaoz833/Zgent/releases/latest) · [更新日志](CHANGELOG.md) · [安全策略](SECURITY.md)
+[官网](https://jhaoz833.github.io/Zgent/) · [在线试用](https://jhaoz833.github.io/Zgent/online/) · [English](README.en.md) · [下载](https://github.com/jhaoz833/Zgent/releases/latest) · [更新日志](CHANGELOG.md) · [安全策略](SECURITY.md)
 
 **轻量 Agent Harness：把「可靠交付」从模型能力里拆出来，放进运行时。**
 
