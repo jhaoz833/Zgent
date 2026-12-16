@@ -28,6 +28,25 @@ function setWorkspaceReady(ready) {
   if (send) send.disabled = !ready;
 }
 
+/* 灵感实验室交接过来了：选好创作设计技能、把灵感预填进输入框，用户按 Enter 就发。 */
+function applyLabHandoff(skills) {
+  let raw = "";
+  try { raw = localStorage.getItem("zgent.lab.handoff") || ""; } catch { return; }
+  if (!raw) return;
+  try { localStorage.removeItem("zgent.lab.handoff"); } catch { /* ignore */ }
+  let item = null;
+  try { item = JSON.parse(raw); } catch { return; }
+  if (!item || typeof item.text !== "string" || !item.text.trim()) return;
+  const input = $("input");
+  if (!input) return;
+  if (item.skill && (skills || []).some((skill) => skill.name === item.skill)) setSkill(item.skill);
+  input.value = item.text.trim();
+  resizeInput();
+  input.focus();
+  try { input.setSelectionRange(input.value.length, input.value.length); } catch { /* ignore */ }
+  toast("已从灵感实验室带来一份灵感，按 Enter 发给 Zgent");
+}
+
 function applyBootstrap(data) {
   // 切换工作区时关掉属于旧工作区的预览，避免显示错目录的文件。
   const nextProjectId = (data.project && data.project.id) || "";
@@ -107,6 +126,7 @@ function applyBootstrap(data) {
   resetTrail();
   // 切换工作区后文件树必须跟着换，否则会显示上一个工作区的目录。
   if (state.benchOpen && state.tab === "files") loadFiles();
+  if (ready) applyLabHandoff(data.skills || []);
 }
 
 async function boot() {

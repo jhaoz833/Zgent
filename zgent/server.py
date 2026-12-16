@@ -22,6 +22,10 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 
 from . import __version__
+from . import dev as dev_mode
+from . import community as community_store
+from . import lab as lab_store
+from . import plays as plays_store
 from .auth import SESSION_COOKIE, SESSION_TTL, AuthError, LocalAccounts
 from .config import (
     MODEL_SETTING_KEYS,
@@ -94,6 +98,12 @@ APP_SCRIPTS = {
 }
 MANIFEST_FILE = WEB_DIR / "manifest.webmanifest"
 SERVICE_WORKER = WEB_DIR / "sw.js"
+# 灵感实验室：独立页 + 静态资源，和主工作台同源共用登录态与工作区。
+LAB_PAGE = WEB_DIR / "lab.html"
+LAB_ASSETS = {
+    f"/{name}": WEB_DIR / name
+    for name in ("lab.css", "lab.js", "lab-galaxy.js")
+}
 ICON_SVG = WEB_DIR / "icon.svg"
 ICON_192 = WEB_DIR / "icon-192.png"
 ICON_512 = WEB_DIR / "icon-512.png"
@@ -866,6 +876,8 @@ class ZgentServer(ThreadingHTTPServer):
         address: tuple[str, int],
         config: Config,
         auto_add_workspace: bool = True,
+        dev: bool = False,
+        dev_watch_dir: Path | None = None,
     ) -> None:
         super().__init__(address, Handler)
         self.projects = ProjectManager(config, auto_add=auto_add_workspace)
@@ -876,6 +888,17 @@ class ZgentServer(ThreadingHTTPServer):
         # 搜索源顺序与代理同样是应用级配置。
         self.search_settings = SearchSettings(config.app_state_dir)
         configure_search(self.search_settings.payload())
+        # 开发模式（--dev）：监听前端源码改动并给 HTML 注入自动刷新脚本；
+        # 发布运行时为 None，/__dev/* 路由一律 404。
+        self.dev = dev_mode.DevWatcher(dev_watch_dir or WEB_DIR) if dev else None
+        if self.dev is not None:
+            self.dev.start()
+
+    def server_close(self) -> None:
+        watcher = getattr(self, "dev", None)
+        if watcher is not None:
+            watcher.stop()
+        super().server_close()
 
     @property
     def state(self) -> AppState:
@@ -991,8 +1014,28 @@ class Handler(BaseHTTPRequestHandler):
             ".png": "image/png",
             ".webmanifest": "application/manifest+json",
         }.get(path.suffix, "application/octet-stream")
+        # 只有 --dev 模式且是本机回环客户端才注入热更新脚本；手机/平板访问和发布运行都不注入。
+        if path.suffix == ".html":
+            watcher = getattr(self.server, "dev", None)
+            if watcher is not None and self._client_is_loopback():
+                body = watcher.inject(body.decode("utf-8", errors="replace")).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _dev_enabled(self) -> bool:
+        """--dev 热更新只对本机回环客户端开放；未开 --dev 时一律当作不存在。"""
+        if getattr(self.server, "dev", None) is None:
+            return False
+        return self._client_is_loopback()
+
+    def _send_dev_script(self) -> None:
+        body = dev_mode.RELOAD_JS.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/javascript; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
@@ -1165,6 +1208,35 @@ class Handler(BaseHTTPRequestHandler):
             self._send_file(SETTINGS_JS)
         elif route in APP_SCRIPTS:
             self._send_file(APP_SCRIPTS[route])
+        elif route in {"/lab", "/lab/"}:
+            self._send_file(LAB_PAGE)
+        elif route in LAB_ASSETS:
+            self._send_file(LAB_ASSETS[route])
+        elif route == "/__dev/version" and self._dev_enabled():
+            self._send_json({"token": self.server.dev.token()}, headers={"Cache-Control": "no-store"})
+        elif route == "/__dev/reload.js" and self._dev_enabled():
+            self._send_dev_script()
+        elif route == "/api/lab/state":
+            self._send_json(lab_store.state_payload(state))
+        elif route == "/api/lab/community":
+            try:
+                base = community_store.fudao_base()
+                plays = community_store.fetch_catalog(base)
+            except community_store.CommunityError as exc:
+                self._send_json({"error": str(exc)}, exc.status)
+                return
+            self._send_json({"base": base, "plays": plays})
+        elif route == "/api/lab/export/draft":
+            if state.project is None:
+                self._send_json({"error": "请先在工作台选择一个工作区"}, 409)
+                return
+            rel = (params.get("path") or [""])[0]
+            try:
+                draft = plays_store.draft_payload(Path(state.config.workspace), rel)
+            except plays_store.PlayError as exc:
+                self._send_json({"error": str(exc)}, 400)
+                return
+            self._send_json(draft)
         elif route == "/manifest.webmanifest":
             self._send_file(MANIFEST_FILE)
         elif route == "/sw.js":
@@ -1370,7 +1442,64 @@ class Handler(BaseHTTPRequestHandler):
         project_id = str(payload.get("project") or "") or None
         state = self.server.projects.state(project_id)
 
-        if route == "/api/session":
+        if route == "/api/lab/import":
+            if state.project is None:
+                self._send_json({"error": "请先在工作台选择一个工作区，导入的原型才有地方放"}, 409)
+                return
+            ref = str(payload.get("slug") or payload.get("url") or payload.get("ref") or "")
+            try:
+                result = community_store.import_play(Path(state.config.workspace), ref)
+            except community_store.CommunityError as exc:
+                self._send_json({"error": str(exc)}, exc.status)
+                return
+            result["state"] = lab_store.state_payload(state)
+            self._send_json(result)
+        elif route == "/api/lab/export":
+            if state.project is None:
+                self._send_json({"error": "请先在工作台选择一个工作区"}, 409)
+                return
+            try:
+                manifest, _files, archive = plays_store.export_bundle(
+                    Path(state.config.workspace), str(payload.get("path") or ""), payload
+                )
+            except plays_store.PlayChecksFailed as exc:
+                self._send_json({"error": str(exc), "checks": exc.checks, "failed": exc.failed}, 400)
+                return
+            except plays_store.PlayError as exc:
+                self._send_json({"error": str(exc)}, 400)
+                return
+            filename = f"{manifest['slug']}-fudao-play.zip"
+            passed = sum(1 for item in manifest["verify"]["checks"] if item["ok"])
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Length", str(len(archive)))
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Zgent-Play-Slug", manifest["slug"])
+            self.send_header("X-Zgent-Play-Checks", f"{passed}/{len(manifest['verify']['checks'])}")
+            self.end_headers()
+            self.wfile.write(archive)
+        elif route == "/api/lab/inspirations":
+            if state.project is None:
+                self._send_json({"error": "请先在工作台选择一个工作区，灵感才有地方入册"}, 409)
+                return
+            workspace = Path(state.config.workspace)
+            try:
+                record = lab_store.add_inspiration(
+                    workspace,
+                    text=str(payload.get("text") or ""),
+                    source=str(payload.get("source") or "note"),
+                    module=str(payload.get("module") or ""),
+                    meta=payload.get("meta") if isinstance(payload.get("meta"), dict) else None,
+                )
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, 400)
+                return
+            self._send_json({
+                "inspiration": record,
+                "inspirations": lab_store.load_inspirations(workspace),
+            })
+        elif route == "/api/session":
             if state.project is None:
                 self._send_json({"error": "请先选择一个工作区"}, 409)
                 return
@@ -1480,6 +1609,22 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({"error": "跨站请求被拒绝", "code": "origin_rejected"}, 403)
             return
         if not self._auth_guard():
+            return
+        lab_match = re.fullmatch(r"/api/lab/inspirations/([A-Za-z0-9_-]{1,40})", route)
+        if lab_match:
+            params = parse_qs(query)
+            state = self.server.projects.state((params.get("project") or [None])[0])
+            if state.project is None:
+                self._send_json({"error": "请先选择工作区"}, 409)
+                return
+            workspace = Path(state.config.workspace)
+            if not lab_store.delete_inspiration(workspace, lab_match.group(1)):
+                self._send_json({"error": "灵感不存在或已被移除"}, 404)
+                return
+            self._send_json({
+                "deleted": lab_match.group(1),
+                "inspirations": lab_store.load_inspirations(workspace),
+            })
             return
         provider = re.fullmatch(r"/api/providers/([^/]+)", route)
         if provider:
@@ -2621,25 +2766,50 @@ def main() -> None:
             pass
 
     parser = argparse.ArgumentParser(prog="zgent-web", description="Zgent 浏览器界面")
-    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--host", default="127.0.0.1", help="监听地址；默认只允许本机访问")
+    parser.add_argument("--lan", action="store_true",
+                        help="监听 0.0.0.0，让同一 Wi-Fi 下的手机/平板也能用浏览器打开（需先有本地账户）")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--provider", choices=["openai", "mock"], help="模型提供方")
     parser.add_argument("--workspace", default=str(Path.cwd()),
                         help="项目目录（Agent 直接在这里工作），默认当前目录")
     parser.add_argument("--no-open", action="store_true", help="不自动打开浏览器")
+    parser.add_argument("--dev", action="store_true",
+                        help="开发模式：监听 zgent/web 改动并让浏览器自动刷新（后端改动请用 python -m zgent.devrun）")
     args = parser.parse_args()
+    if args.lan:
+        args.host = "0.0.0.0"
 
     workspace = Path(args.workspace).expanduser().resolve()
     config = Config.from_env(workspace, default_app_dir())
     if args.provider:
         config.provider = args.provider
 
-    server = ZgentServer((args.host, args.port), config, auto_add_workspace=False)
-    url = f"http://{args.host}:{args.port}"
+    # 非本机监听必须先有本地账户：否则同一网络里的任何人都能直接驱动机器上的 Agent。
+    if not _is_loopback_host(args.host) and not LocalAccounts(config.app_state_dir).has_account():
+        print("拒绝开放到局域网：还没有本地账户。", file=sys.stderr)
+        print("请先在本机启动一次并完成账户注册（start-windows.bat / zgent-web），再用 --lan 或 --host 0.0.0.0 启动。",
+              file=sys.stderr)
+        raise SystemExit(2)
+
+    server = ZgentServer((args.host, args.port), config, auto_add_workspace=False, dev=args.dev)
+    local_host = "127.0.0.1" if args.host in {"0.0.0.0", "::", ""} else args.host
+    url = f"http://{local_host}:{args.port}"
     skills = " / ".join(server.state.skills) or "无"
     print(f"Zgent Web · {url}")
     print(f"模型 {server.state.model_label} · 能力包 {skills}")
     print(f"项目目录 {server.state.work_root}")
+    if not _is_loopback_host(args.host):
+        addresses = dev_mode.lan_addresses()
+        if addresses:
+            print(f"同一 Wi-Fi 的手机/平板：http://{addresses[0]}:{args.port}")
+            for ip in addresses[1:]:
+                print(f"其它网卡（如 WSL/虚拟网卡，一般不用）：http://{ip}:{args.port}")
+        else:
+            print("未检测到局域网 IP；请用 ipconfig 查看本机 IPv4 后访问 http://<本机IP>:" + str(args.port))
+        print("手机/平板打开后请用本地账户登录；切换/新建工作文件夹请在电脑上操作")
+    if args.dev:
+        print("开发模式：改 zgent/web 保存后浏览器自动刷新；改后端代码用 python -m zgent.devrun 自动重启")
     print("Ctrl+C 停止")
 
     if not args.no_open:

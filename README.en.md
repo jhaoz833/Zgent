@@ -175,6 +175,38 @@ zgent-web                     # web UI at http://127.0.0.1:8765
 
 Skills are also in the composer. Leave it unset for auto-skill — the runtime picks by task content.
 
+## Inspiration Lab (Z·LAB)
+
+The **Inspiration Lab** entry in the left rail opens `/lab` — a standalone playground adapted from fudao's
+Inspiration Lab for Zgent's entertainment and creative-design scenarios. The loop is **capture → prototype → showcase**.
+
+- **Three toys**: Galactic Drift (a Canvas micro-galaxy: drag the view, wheel to zoom, click a planet to read its story
+  and harvest an inspiration), Star-Sea Fishing (cast, then reel inside the light band; six inspiration fish each bring
+  back a creative seed), Meteor Wish (write a thought to a shooting star).
+- **The ledger is workspace-scoped** at `<workspace>/.zgent/lab/inspirations.json`. Without a workspace the toys still
+  run, only capture is disabled.
+- **Hand to Zgent** prefills the composer and selects the `creative-lab` skill; press Enter to send.
+  `creative-lab` (`skills/creative-lab/SKILL.md`) asks the agent for a single-file, zero-dependency prototype at
+  `lab/<name>.html` with `<title>` and `<meta name="description">`, checked item by item before delivery.
+- **Showcase** scans `<workspace>/lab/*.html` automatically — new prototypes go live without registration and play in a
+  sandboxed iframe.
+- **Publish to fudao (`fudao.play/1` bundle)**: click 「上架浮岛 ↗」 on a prototype card → the dialog prefills
+  title / summary / palette and runs six listing checks (single file · no external URLs · `<title>` · `description` ·
+  at least one interaction · ≤ 300 KB) → download `<slug>-fudao-play.zip` (`manifest.json` + `entry.html` + generated
+  `cover.svg` + `README.md`). Unzip under fudao's `community-plays/` and open a PR: CI re-checks, and once merged and
+  deployed the play goes live at `/lab/plays/<slug>`; remixes keep the 「改编自」(`remix_of`) field. Skill:
+  `publish-fudao`. The server re-checks before export and answers 400 with per-item results when something fails.
+- **Import from fudao (remix)**: the 「从浮岛导入 ↗」 button on the showcase reads fudao's listed community plays,
+  accepts a play URL / slug or one click on 「导入并改编」, fetches the HTML by slug only (`ZGENT_FUDAO_BASE` overrides
+  the fudao base), verifies `sha256` plus the six listing checks, writes `<workspace>/lab/<slug>.html`
+  (`<slug>-remix.html` on collision), records `.zgent/lab/imports.json` and adds a `source=fudao` inspiration, then
+  returns to the workbench with a remix prompt prefilled (`creative-lab`). The 「用 Zgent 改一改」 button on a fudao
+  play page deep-links to `/lab?import=<slug>`. Imported cards show 「改编自浮岛《…》」 and the next export keeps
+  `remix_of` plus author credit. APIs: `GET /api/lab/community`, `POST /api/lab/import`; module `zgent/community.py`.
+- APIs: `GET /api/lab/state`, `POST /api/lab/inspirations`, `DELETE /api/lab/inspirations/<id>`,
+  `GET /api/lab/export/draft?path=lab/<file>.html`, `POST /api/lab/export` (returns a zip);
+  assets: `zgent/web/lab.html`, `lab.css`, `lab.js`, `lab-galaxy.js`; manifest and checks: `zgent/plays.py`.
+
 ## CLI cheat sheet
 
 ```bash
@@ -233,6 +265,9 @@ zgent code --repo . --test "python -m pytest -q" "Fix the boundary bug in the lo
   eval/runs/          evaluation results
   profile/            user beliefs and signals
   intent/             per-turn intent readings and thread state
+  lab/inspirations.json  Inspiration Lab ledger (Z·LAB)
+
+<workspace>/lab/*.html  Single-file prototypes written by the agent under creative-lab (Showcase)
 
 %LOCALAPPDATA%/Zgent/
   projects.json       workspace registry (shared by desktop and web)
@@ -258,6 +293,45 @@ python build_windows.py --onefile  # single-file exe
 ```
 
 The build does three things in order: PyInstaller packaging → running the produced binary's self-test (starts the server, hits static pages and APIs; all must pass) → producing `dist/Zgent-<version>-win-x64.zip`. "Packaging succeeded but assets were missing" is caught here instead of in a user's hands.
+
+## Development mode: live preview without packaging
+
+You do not need to rebuild the app to change the UI. Running from source serves `zgent/web/` directly, and dev mode
+also refreshes the page for you:
+
+```bash
+start-web-dev.bat          # Windows: double-click (same as the next line)
+python -m zgent.devrun     # or the installed `zgent-dev`; serves http://127.0.0.1:8765
+```
+
+| What you edit | What happens |
+| --- | --- |
+| HTML / CSS / JS under `zgent/web/` | The open page reloads within ~1 second (no restart, sessions stay alive) |
+| `zgent/**/*.py`, `skills/*/SKILL.md` | The server restarts on the same port and the page reloads |
+
+A `DEV · 保存即刷新` badge in the bottom-right corner marks dev mode. Live reload only exists with `--dev` (HTML
+responses get a temporary `/__dev/reload.js` injection; source files are untouched), and `/__dev/*` returns 404 in
+release runs. The data directory is shared with the desktop app (`%LOCALAPPDATA%/Zgent`), so workspaces and accounts
+need no re-setup. To test the front end only without the restart supervisor, run
+`python -m zgent.server --dev --no-open`. The packaged `Zgent.exe` still uses its bundled assets and is rebuilt only
+for releases.
+
+### Phone / tablet access (same Wi-Fi)
+
+`zgent-web` binds to `127.0.0.1` by default, so phones and tablets cannot reach it. To open the UI from a device on
+the same Wi-Fi network:
+
+```bash
+start-web-lan.bat                       # same as python -m zgent.devrun --lan (dev mode on LAN)
+python -m zgent.server --lan --port 8765   # web server only, no auto-restart
+```
+
+Startup prints `http://<LAN-IP>:8765`; open it in the phone/tablet browser and log in with your local account.
+Security rule: listening beyond localhost **requires an existing local account** (the server refuses to start
+otherwise). Account registration and choosing/creating workspace folders still happen on the PC (mobile can only
+switch between registered workspaces). On first launch Windows Firewall may ask — allow Python on private networks.
+Dev auto-reload only applies to the PC browser; refresh manually on the phone/tablet. PWA install needs HTTPS, so over
+LAN HTTP just use the browser.
 
 ## Development
 

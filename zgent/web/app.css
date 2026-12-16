@@ -123,6 +123,7 @@ kbd {
   color: var(--ink-2);
   font-size: 13px;
   text-align: left;
+  text-decoration: none;
   transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
 }
 .nav-item:hover { background: var(--surface-3); color: var(--ink-1); }

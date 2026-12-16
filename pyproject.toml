@@ -39,6 +39,7 @@ build = ["pywebview>=5.0", "pyinstaller>=6.0"]
 [project.scripts]
 zgent = "zgent.cli:main"
 zgent-web = "zgent.server:main"
+zgent-dev = "zgent.devrun:main"
 zgent-desktop = "zgent.desktop:main"
 zgent-task = "zgent.tasks.cli:main"
 zgent-code = "zgent.tasks.code_cli:main"

@@ -174,6 +174,34 @@ zgent-web                     # 只开 Web 界面，浏览器访问 http://127.0
 
 能力包（技能）也收在输入区，不选就是「自动技能」，由运行时按任务内容挑选。
 
+## 灵感实验室（Z·LAB）
+
+左栏「灵感实验室」进入 `/lab`：参考浮岛 fudao 灵感实验室、为 Zgent 的娱乐与创作设计场景重做的独立页。
+闭环是 **灵感入册 → Agent 原型 → 上架漫游**。
+
+- **三个玩法**：银河漫游（Canvas 微缩银河：拖拽旋转视角、滚轮缩放、点行星读故事并采一份灵感）、
+  星海垂钓（抛竿与时机收线，六种灵感鱼各自带回一句创作种子）、流星许愿（把念头写给流星）。
+- **灵感账本**跟着工作区走：`<工作区>/.zgent/lab/inspirations.json`。未选工作区时玩法照常可玩，只是不能入册。
+- **交给 Zgent**：账本里的一键交接会把灵感预填进输入区并切到 `creative-lab` 技能包，按 Enter 即发。
+  `creative-lab`（`skills/creative-lab/SKILL.md`）要求 Agent 写成 `lab/<名字>.html` 单文件、零外部依赖的原型，
+  写好 `<title>` 与 `<meta name="description">`，交付前逐条自检。
+- **原型展台**自动扫描 `<工作区>/lab/*.html`，新原型不用注册就上架，点开在沙箱 iframe 里直接试玩。
+- **上架浮岛（`fudao.play/1` 上岛包）**：原型卡点「上架浮岛 ↗」→ 弹窗自动填充标题/玩法/配色并跑 6 项上岛校验
+  （单文件 · 零外链 · `<title>` · `description` · 至少一个交互 · ≤ 300 KB）→ 生成并下载 `<slug>-fudao-play.zip`
+  （`manifest.json` + `entry.html` + 自动 `cover.svg` + `README.md`）。解压到浮岛仓库 `community-plays/` 提 PR，
+  CI 复检合并部署后即可在 `/lab/plays/<slug>` 上线；改编他人作品时保留「改编自（`remix_of`）」字段。
+  对应技能包 `publish-fudao`；导出前还会在服务端再校验一遍，不通过返回 400 + 逐项结果。
+- **从浮岛导入（二创）**：原型展台右上角「从浮岛导入 ↗」→ 读取浮岛已上架的岛民作品清单，粘贴作品链接 / slug，
+  或直接点列表里的「导入并改编」。服务端只按 slug 拉取作品 HTML（`ZGENT_FUDAO_BASE` 可改浮岛地址），
+  复检 `sha256` 与 6 项上岛校验后写入 `<工作区>/lab/<slug>.html`（重名用 `<slug>-remix.html`）、
+  记入 `.zgent/lab/imports.json` 并新增一条 `source=fudao` 的灵感；随后回工作台预填改编提示（`creative-lab`）。
+  浮岛作品页的「用 Zgent 改一改」会直达 `/lab?import=<slug>` 自动完成同样流程；导入的原型卡显示「改编自浮岛《…》」，
+  再次上架会自动带上 `remix_of` 与原作者署名。
+- 接口：`GET /api/lab/state`、`POST /api/lab/inspirations`、`DELETE /api/lab/inspirations/<id>`、
+  `GET /api/lab/export/draft?path=lab/<file>.html`、`POST /api/lab/export`（返回 zip）、
+  `GET /api/lab/community`（浮岛作品清单）、`POST /api/lab/import`（导入并复检）；
+  页面与脚本：`zgent/web/lab.html`、`lab.css`、`lab.js`、`lab-galaxy.js`；清单与校验：`zgent/plays.py`、`zgent/community.py`。
+
 ## CLI 速查
 
 ```bash
@@ -232,6 +260,9 @@ zgent code --repo . --test "python -m pytest -q" "修复登录接口的边界问
   eval/runs/          评测结果
   profile/            用户信念与信号
   intent/             每轮意图读数与主线
+  lab/inspirations.json  灵感实验室的灵感账本（Z·LAB）
+
+<工作区>/lab/*.html   Agent 按 creative-lab 写出的单文件原型（灵感实验室展台）
 
 %LOCALAPPDATA%/Zgent/
   projects.json       工作区注册表（桌面版与 Web 版共用）
@@ -257,6 +288,40 @@ python build_windows.py --onefile  # 单文件 exe
 ```
 
 构建依次完成三件事：PyInstaller 打包 → 直接运行产物自检（起服务、打静态页与 API，全通过才算成功）→ 产出 `dist/Zgent-<版本>-win-x64.zip`。「打包成功但资源没带进去」会被当场拦下。
+
+## 开发模式：免打包实时预览
+
+改 UI 不用每次打包。源码运行直接读取 `zgent/web/`；配合开发模式连手动刷新都省了：
+
+```bash
+start-web-dev.bat          # Windows 双击，等价于下一行
+python -m zgent.devrun     # 或 pip 安装后的 zgent-dev；默认 http://127.0.0.1:8765
+```
+
+| 你改了什么 | 会发生什么 |
+| --- | --- |
+| `zgent/web/` 下的 HTML / CSS / JS | 约 1 秒内当前页面自动刷新（不重启服务，会话不断） |
+| `zgent/**/*.py`、`skills/*/SKILL.md` | 服务自动重启到同一端口，页面随后自动刷新 |
+
+浏览器右下角出现 `DEV · 保存即刷新` 徽标即处于开发模式。热更新只在 `--dev` 下生效（HTML 响应临时注入
+`/__dev/reload.js`，源码文件不改动）；发布运行时 `/__dev/*` 一律 404。数据目录与桌面版共用一份
+（`%LOCALAPPDATA%/Zgent`），工作区与账号不用重配。只想测试前端、不要自动重启时，用
+`python -m zgent.server --dev --no-open` 即可。打包版 `Zgent.exe` 仍使用随包资源，只在发布时重新构建。
+
+### 手机 / 平板访问（同一 Wi-Fi）
+
+`zgent-web` 默认只监听 `127.0.0.1`，手机/平板打不开是正常的。要让同一 Wi-Fi 下的设备用浏览器访问：
+
+```bash
+start-web-lan.bat                       # 等价于 python -m zgent.devrun --lan（开发模式 + 局域网）
+python -m zgent.server --lan --port 8765   # 只开 Web 服务、不自动重启
+```
+
+启动后会打印 `http://<本机局域网IP>:8765`，在手机/平板浏览器里打开并用本地账户登录即可。
+安全约定：非本机监听**必须先有本地账户**（没有账户会直接拒绝启动）；注册、选择/新建工作文件夹仍在电脑上完成
+（手机端只能浏览已登记工作区）；开机首次可能会弹 Windows 防火墙，勾选「专用网络」放行 Python 即可。
+开发模式的自动刷新只在电脑本机生效，手机/平板页面手动刷新；PWA「安装到桌面」需要 HTTPS，局域网 HTTP 下只用浏览器
+访问即可。
 
 ## 开发与测试
 
